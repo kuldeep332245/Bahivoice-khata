@@ -1,0 +1,114 @@
+export type LanguageCode = "en" | "hi" | "hinglish" | "mr" | "gu" | "ta";
+
+export type EntryType = "UDHAAR" | "JAMA";
+
+export type DateFilterMode = "today" | "yesterday" | "custom" | "all";
+
+export interface SubscriptionInfo {
+  planName: string;
+  amountInr: number;
+  status: "FREE" | "ACTIVE" | "PENDING_VERIFICATION" | "EXPIRED";
+  activatedAt?: string;
+  expiresAt?: string;
+  orderId?: string;
+  paymentId?: string;
+  pendingUtr?: string;
+  pendingTxRef?: string;
+  verifiedBy?: "razorpay" | "webhook" | "owner";
+}
+
+export interface ShopProfile {
+  id: string;
+  shopkeeperName: string;
+  shopName: string;
+  shopAddress: string;
+  mobile: string;
+  shopLogoDataUrl?: string;
+  language: LanguageCode;
+  pinHash?: string;
+  biometricEnabled?: boolean;
+  totalEntriesCreated?: number;
+  subscription?: SubscriptionInfo;
+  createdAt: string;
+  lastSyncedAt: string;
+}
+
+export interface Customer {
+  id: string;
+  uniqueId: string;
+  name: string;
+  fatherName: string;
+  mobile: string;
+  createdAt: string;
+}
+
+export interface Transaction {
+  id: string;
+  customerId: string;
+  type: EntryType;
+  amount: number;
+  narration: string;
+  photoDataUrl?: string;
+  createdAt: string;
+  updatedAt?: string;
+  source: "VOICE" | "MANUAL";
+  pendingSync?: boolean;
+}
+
+export interface RecycleBinItem {
+  id: string;
+  transaction: Transaction;
+  customerName: string;
+  fatherName: string;
+  customerUniqueId: string;
+  deletedAt: string;
+}
+
+export interface WhatsAppTemplates {
+  udhaar: string;
+  jama: string;
+  reminder: string;
+}
+
+export interface WhatsAppSettings {
+  senderNumber: string;
+  autoSendOnEntry: boolean;
+  webhookUrl: string;
+}
+
+export interface PendingWhatsAppMessage {
+  id: string;
+  customerId: string;
+  customerName: string;
+  fatherName: string;
+  customerUniqueId: string;
+  mobile: string;
+  message: string;
+  waUrl: string;
+  kind: "UDHAAR" | "JAMA" | "REMINDER";
+  createdAt: string;
+  status: "QUEUED_OFFLINE" | "READY" | "SENT";
+}
+
+export interface ShopLedgerState {
+  shop: ShopProfile;
+  customers: Customer[];
+  transactions: Transaction[];
+  recycleBin: RecycleBinItem[];
+  templates: WhatsAppTemplates;
+  whatsappSettings: WhatsAppSettings;
+  tenKAlertedCustomerIds?: string[];
+}
+
+export interface VoiceParseResult {
+  transcript: string;
+  customerName: string;
+  fatherName: string;
+  amount: number;
+  type: EntryType;
+  narration: string;
+  matchedCustomerIds: string[];
+  matchStatus: "EXACT" | "AMBIGUOUS" | "NEW_CUSTOMER";
+  confidence: "HIGH" | "MEDIUM" | "LOW";
+  parsedOffline?: boolean;
+}

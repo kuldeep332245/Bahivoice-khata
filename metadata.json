@@ -1,0 +1,6 @@
+{
+  "name": "BahiVoice Khata",
+  "description": "Voice-first and manual digital Udhaar / Khata ledger for Indian shopkeepers with Hindi, Hinglish, and regional language support, automatic WhatsApp receipts, PDF statements, and offline sync.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

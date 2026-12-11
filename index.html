@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>BahiVoice Khata — Smart Voice & Manual Shop Ledger</title>
+    <meta name="description" content="Voice-first and manual digital Udhaar / Khata ledger for Indian shopkeepers with Hindi, Hinglish, and regional language support, automatic WhatsApp receipts, PDF statements, and offline sync." />
+    <meta property="og:title" content="BahiVoice Khata — Smart Voice & Manual Shop Ledger" />
+    <meta property="og:description" content="Voice-first and manual digital Udhaar / Khata ledger for Indian shopkeepers with Hindi, Hinglish, and regional language support." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body class="bg-[#F4F4EE] text-[#1E2E27] antialiased selection:bg-[#FAF0EA] selection:text-[#2C4A3E]">
+    <div id="root"></div>
+    <script>
+      window.addEventListener("unhandledrejection", function (event) {
+        var msg = event && event.reason ? String(event.reason.message || event.reason) : "";
+        if (msg.indexOf("WebSocket closed without opened") !== -1) {
+          event.preventDefault();
+        }
+      });
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

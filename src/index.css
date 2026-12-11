@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #f4f4ee;
+    color: #1e2e27;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Transparent canvas overlay so fixed Lotus background shines through */
+.ledger-bg-canvas {
+  background-color: transparent;
+}
+
+/* 1. Squash & Stretch + Follow-Through tactile press utility */
+.motion-squash {
+  transition:
+    transform 210ms cubic-bezier(0.22, 1.4, 0.36, 1),
+    filter 180ms cubic-bezier(0.45, 0, 0.55, 1),
+    background-color 180ms cubic-bezier(0.45, 0, 0.55, 1);
+  will-change: transform;
+}
+
+.motion-squash:hover {
+  transform: translateY(-1px) scale(1.015);
+}
+
+.motion-squash:active {
+  transform: scaleX(1.06) scaleY(0.91);
+  transition-duration: 90ms;
+}
+
+/* 2. Anticipation + Follow Through keyframe for snappy pop-ins */
+@keyframes anticipationPop {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.92);
+  }
+  28% {
+    opacity: 0.85;
+    transform: translateY(4px) scaleX(1.04) scaleY(0.95);
+  }
+  72% {
+    opacity: 1;
+    transform: translateY(-3px) scaleX(0.98) scaleY(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* 7. Moving in Arcs entrance for curved trajectory cards/toasts */
+@keyframes arcSweepIn {
+  0% {
+    opacity: 0;
+    transform: translate(-18px, 24px) rotate(-2.5deg) scale(0.94);
+  }
+  55% {
+    opacity: 1;
+    transform: translate(4px, -4px) rotate(0.8deg) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg) scale(1);
+  }
+}
+
+/* Slow ambient drift for scenic background light blobs */
+@keyframes ambientOrbDrift {
+  0%,
+  100% {
+    transform: translate3d(0px, 0px, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(18px, -14px, 0) scale(1.06);
+  }
+}
+
+@keyframes micBreathe {
+  0%,
+  100% {
+    transform: scaleX(1) scaleY(1);
+  }
+  45% {
+    transform: scaleX(1.08) scaleY(1.13);
+  }
+  75% {
+    transform: scaleX(1.12) scaleY(1.05);
+  }
+}
+
+@keyframes micHalo {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.52);
+    opacity: 0;
+  }
+}
+
+.animate-anticipation-pop {
+  animation: anticipationPop 260ms cubic-bezier(0.22, 1.35, 0.36, 1) both;
+}
+
+.animate-arc-in {
+  animation: arcSweepIn 280ms cubic-bezier(0.22, 1.25, 0.36, 1) both;
+}
+
+.animate-orb-drift {
+  animation: ambientOrbDrift 12s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.animate-mic-breathe {
+  animation: micBreathe 1.15s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.animate-mic-halo {
+  animation: micHalo 1.35s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
