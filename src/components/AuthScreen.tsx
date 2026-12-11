@@ -38,6 +38,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [shopLogoDataUrl, setShopLogoDataUrl] = useState<string>("");
   const [otp, setOtp] = useState("");
   const [otpToken, setOtpToken] = useState<string | null>(null);
+  const [otpChannel, setOtpChannel] = useState<"whatsapp" | "sms">("sms");
   const [resendCooldown, setResendCooldown] = useState(0);
 
   const [loading, setLoading] = useState(false);
@@ -105,6 +106,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
         return;
       }
       setOtpToken(typeof json.otpToken === "string" ? json.otpToken : null);
+      setOtpChannel(json.channel === "whatsapp" ? "whatsapp" : "sms");
       setResendCooldown(30);
       setStep("otp");
     } catch {
@@ -389,10 +391,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-semibold">
-                    OTP sent to +91 {cleanMobile}
+                    {otpChannel === "whatsapp"
+                      ? `WhatsApp OTP sent to +91 ${cleanMobile}`
+                      : `OTP sent to +91 ${cleanMobile}`}
                   </p>
                   <p className="mt-0.5 text-emerald-800">
-                    Apne phone ke SMS inbox mein 6-digit OTP check karein.
+                    {otpChannel === "whatsapp"
+                      ? "Apne WhatsApp par aaya 6-digit OTP daalein."
+                      : "Apne phone ke SMS inbox mein 6-digit OTP check karein."}
                   </p>
                 </div>
               </div>

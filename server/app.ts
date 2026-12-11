@@ -110,7 +110,10 @@ export interface ShopDataRecord {
 
 interface StoreShape {
   shops: Record<string, ShopDataRecord>;
-  otps: Record<string, { code: string; expiresAt: number }>;
+  otps: Record<
+    string,
+    { code: string; expiresAt: number; provider?: string; wakitOtpId?: string }
+  >;
   pendingPayments?: Record<string, PendingPaymentRecord>;
   ownerAdminHash?: string;
 }
@@ -537,12 +540,125 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     return out;
   }
 
+  function getWakitApiKey(): string {
+    const direct =
+      process.env.WAKIT_API_KEY?.trim() ||
+      process.env.WAKIT_KEY?.trim() ||
+      process.env.WAKIT_TOKEN?.trim() ||
+      process.env.WAKIT_SECRET?.trim() ||
+      process.env.NEXT_PUBLIC_WAKIT_API_KEY?.trim() ||
+      process.env.VITE_WAKIT_API_KEY?.trim() ||
+      "";
+    if (direct) return direct;
+    for (const candidate of [
+      process.env.FAST2SMS_API_KEY,
+      process.env.WHATSAPP_CLOUD_ACCESS_TOKEN,
+      process.env.OTP_API_KEY,
+      process.env.SMS_API_KEY,
+    ]) {
+      const val = (candidate || "").trim();
+      if (/^wk_(live|test)_/i.test(val)) return val;
+    }
+    return "";
+  }
+
+  async function sendWakitOtp(
+    mobile: string,
+    wakitKey: string
+  ): Promise<{ sent: boolean; otpId?: string; error?: string }> {
+    try {
+      const resp = await fetch("https://wakit.in/api/v1/otp/send", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${wakitKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          to: `+91${mobile}`,
+          code_length: 6,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        success?: boolean;
+        id?: string;
+        otp_id?: string;
+        message?: string;
+        error?: string | { message?: string };
+        data?: { id?: string; otp_id?: string };
+      };
+      const otpId = json.data?.id || json.id || json.data?.otp_id || json.otp_id;
+      if (resp.ok && json.success !== false && otpId) {
+        return { sent: true, otpId };
+      }
+      const errMsg =
+        (typeof json.error === "string" ? json.error : json.error?.message) ||
+        json.message ||
+        `Wakit OTP error (${resp.status})`;
+      return { sent: false, error: errMsg };
+    } catch (err: unknown) {
+      return {
+        sent: false,
+        error: err instanceof Error ? err.message : "Wakit network error",
+      };
+    }
+  }
+
+  async function verifyWakitOtp(
+    otpId: string,
+    code: string,
+    wakitKey: string
+  ): Promise<{ verified: boolean; error?: string }> {
+    try {
+      const resp = await fetch("https://wakit.in/api/v1/otp/verify", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${wakitKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          id: otpId,
+          code,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        success?: boolean;
+        verified?: boolean;
+        status?: string;
+        message?: string;
+        error?: string | { message?: string };
+        data?: { verified?: boolean; status?: string };
+      };
+      const isOk =
+        resp.ok &&
+        json.success !== false &&
+        (json.data?.verified === true ||
+          json.verified === true ||
+          json.data?.status === "verified" ||
+          json.status === "verified");
+      if (isOk) {
+        return { verified: true };
+      }
+      const errMsg =
+        (typeof json.error === "string" ? json.error : json.error?.message) ||
+        json.message ||
+        "Incorrect or expired WhatsApp OTP.";
+      return { verified: false, error: errMsg };
+    } catch (err: unknown) {
+      return {
+        verified: false,
+        error: err instanceof Error ? err.message : "Wakit verification network error",
+      };
+    }
+  }
+
   async function sendRealTimeSmsOtp(
     mobile: string,
     otp: string
   ): Promise<{ configured: boolean; sent: boolean; provider?: string; error?: string }> {
     const fast2SmsKey = process.env.FAST2SMS_API_KEY?.trim();
-    if (fast2SmsKey) {
+    if (fast2SmsKey && !/^wk_(live|test)_/i.test(fast2SmsKey)) {
       try {
         const resp = await fetch("https://www.fast2sms.com/dev/bulkV2", {
           method: "POST",
@@ -629,7 +745,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     res.json({ ok: true, vercel: IS_VERCEL });
   });
 
-  // Auth: Request OTP (Real SMS via Fast2SMS/Twilio + stateless HMAC OTP token for serverless)
+  // Auth: Request OTP (Wakit WhatsApp OTP, Fast2SMS, or Twilio + stateless HMAC OTP token)
   app.post("/api/auth/request-otp", async (req, res) => {
     const mobile = normalizeMobile(req.body?.mobile);
     const mode = req.body?.mode === "register" ? "register" : "login";
@@ -657,8 +773,53 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       return;
     }
 
-    const otp = String(Math.floor(100000 + Math.random() * 900000));
     const expiresAt = Date.now() + 5 * 60 * 1000;
+    const wakitKey = getWakitApiKey();
+    if (wakitKey) {
+      const wakitRes = await sendWakitOtp(mobile, wakitKey);
+      if (!wakitRes.sent || !wakitRes.otpId) {
+        res.status(502).json({
+          error: `Wakit WhatsApp OTP send nahi ho paya: ${wakitRes.error || "Unknown error"}`,
+        });
+        return;
+      }
+
+      store.otps[mobile] = {
+        code: "",
+        expiresAt,
+        provider: "wakit",
+        wakitOtpId: wakitRes.otpId,
+      };
+      saveStore(store);
+
+      const otpToken = signHmacToken({
+        mobile,
+        mode,
+        provider: "wakit",
+        wakitOtpId: wakitRes.otpId,
+        exp: expiresAt,
+      });
+
+      res.cookie("otp_challenge", otpToken, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production" || IS_VERCEL,
+        sameSite: "lax",
+        maxAge: 5 * 60 * 1000,
+      });
+
+      res.json({
+        ok: true,
+        mobile,
+        realSmsSent: true,
+        channel: "whatsapp",
+        provider: "wakit",
+        expiresInSeconds: 300,
+        otpToken,
+      });
+      return;
+    }
+
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
     store.otps[mobile] = {
       code: otp,
       expiresAt,
@@ -671,7 +832,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       saveStore(store);
       res.status(503).json({
         error:
-          "Real-time SMS OTP active karne ke liye Settings / Environment Variables mein FAST2SMS_API_KEY (ya Twilio keys) add karein.",
+          "OTP active karne ke liye Settings / Environment Variables mein WAKIT_API_KEY (WhatsApp OTP) ya FAST2SMS_API_KEY add karein.",
       });
       return;
     }
@@ -692,6 +853,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     const otpToken = signHmacToken({
       mobile,
       mode,
+      provider: smsResult.provider || "sms",
       digest: otpDigest,
       exp: expiresAt,
     });
@@ -707,14 +869,15 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       ok: true,
       mobile,
       realSmsSent: true,
+      channel: "sms",
       provider: smsResult.provider,
       expiresInSeconds: 300,
       otpToken,
     });
   });
 
-  // Auth: Verify OTP & Login or Register (supports both local store & stateless HMAC challenge)
-  app.post("/api/auth/verify-otp", (req, res) => {
+  // Auth: Verify OTP & Login or Register (supports Wakit WhatsApp OTP, local store, and stateless HMAC challenge)
+  app.post("/api/auth/verify-otp", async (req, res) => {
     const mobile = normalizeMobile(req.body?.mobile);
     const otp = String(req.body?.otp || "").trim();
     const mode = req.body?.mode === "register" ? "register" : "login";
@@ -732,28 +895,58 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       cookies.otp_challenge ||
       "";
 
+    const tokenPayload = rawOtpToken
+      ? verifyHmacToken<{
+          mobile?: string;
+          mode?: string;
+          provider?: string;
+          wakitOtpId?: string;
+          digest?: string;
+        }>(rawOtpToken)
+      : null;
+
+    const wakitOtpId =
+      (recordOtp && Date.now() <= recordOtp.expiresAt ? recordOtp.wakitOtpId : undefined) ||
+      (tokenPayload &&
+      tokenPayload.mobile === mobile &&
+      tokenPayload.mode === mode &&
+      tokenPayload.provider === "wakit"
+        ? tokenPayload.wakitOtpId
+        : undefined);
+
     let otpVerified = false;
-    if (recordOtp && Date.now() <= recordOtp.expiresAt && recordOtp.code === otp) {
+    let verifyErrorMsg = "Incorrect or expired OTP. Please check and try again.";
+
+    if (wakitOtpId) {
+      const wakitKey = getWakitApiKey();
+      if (!wakitKey) {
+        res.status(503).json({ error: "WAKIT_API_KEY missing on server." });
+        return;
+      }
+      const wakitCheck = await verifyWakitOtp(wakitOtpId, otp, wakitKey);
+      otpVerified = wakitCheck.verified;
+      if (!otpVerified && wakitCheck.error) {
+        verifyErrorMsg = wakitCheck.error;
+      }
+    } else if (recordOtp && Date.now() <= recordOtp.expiresAt && recordOtp.code === otp) {
       otpVerified = true;
-    } else if (rawOtpToken) {
-      const payload = verifyHmacToken<{
-        mobile?: string;
-        mode?: string;
-        digest?: string;
-      }>(rawOtpToken);
-      if (payload && payload.mobile === mobile && payload.mode === mode && payload.digest) {
-        const expectedDigest = crypto
-          .createHash("sha256")
-          .update(`${mobile}:${mode}:${otp}`)
-          .digest("hex");
-        if (safeTimingEqualHex(expectedDigest, payload.digest)) {
-          otpVerified = true;
-        }
+    } else if (
+      tokenPayload &&
+      tokenPayload.mobile === mobile &&
+      tokenPayload.mode === mode &&
+      tokenPayload.digest
+    ) {
+      const expectedDigest = crypto
+        .createHash("sha256")
+        .update(`${mobile}:${mode}:${otp}`)
+        .digest("hex");
+      if (safeTimingEqualHex(expectedDigest, tokenPayload.digest)) {
+        otpVerified = true;
       }
     }
 
     if (!otpVerified) {
-      res.status(401).json({ error: "Incorrect or expired OTP. Please check and try again." });
+      res.status(401).json({ error: verifyErrorMsg });
       return;
     }
 
