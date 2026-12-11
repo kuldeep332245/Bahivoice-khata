@@ -1,12 +1,12 @@
-import { jsPDF } from "jspdf";
 import { Customer, ShopProfile, Transaction } from "../types/ledger";
 
-export function downloadCustomerPdfStatement(params: {
+export async function downloadCustomerPdfStatement(params: {
   shop: ShopProfile;
   customer: Customer;
   transactions: Transaction[];
   netBalance: number;
 }) {
+  const { jsPDF } = await import("jspdf");
   const { shop, customer, transactions, netBalance } = params;
   const doc = new jsPDF({ unit: "pt", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();

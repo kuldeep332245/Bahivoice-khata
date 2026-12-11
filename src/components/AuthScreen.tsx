@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ShopLedgerState } from "../types/ledger";
 import { t } from "../utils/i18n";
 import { compressImageFile } from "../utils/ledgerHelpers";
+import { loadLocalLedger } from "../utils/offlineStore";
 import {
   ANTICIPATION_HOVER,
   ARC_MODAL_VARIANTS,
@@ -16,6 +17,16 @@ interface AuthScreenProps {
   onAuthenticated: (data: ShopLedgerState, isNewUser: boolean) => void;
 }
 
+async function readJsonSafely(res: Response): Promise<Record<string, unknown> | null> {
+  try {
+    const text = await res.text();
+    if (!text) return null;
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [step, setStep] = useState<"form" | "otp">("form");
@@ -26,6 +37,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [shopAddress, setShopAddress] = useState("");
   const [shopLogoDataUrl, setShopLogoDataUrl] = useState<string>("");
   const [otp, setOtp] = useState("");
+  const [otpToken, setOtpToken] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
 
   const [loading, setLoading] = useState(false);
@@ -65,18 +77,34 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
       }
     }
 
+    const localBackup = mode === "login" ? loadLocalLedger(cleanMobile) : null;
+
     setLoading(true);
     try {
       const res = await fetch("/api/auth/request-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mobile: cleanMobile, mode }),
+        credentials: "include",
+        body: JSON.stringify({
+          mobile: cleanMobile,
+          mode,
+          hasLocalBackup: Boolean(localBackup),
+        }),
       });
-      const json = await res.json();
-      if (!res.ok) {
-        setError(json.error || "Failed to send OTP.");
+      const json = await readJsonSafely(res);
+      if (!json) {
+        setError(
+          `Server API response nahi mila (HTTP ${res.status}). Vercel deployment par /api route aur Environment Variables check karein.`
+        );
         return;
       }
+      if (!res.ok) {
+        setError(
+          (typeof json.error === "string" && json.error) || "Failed to send OTP."
+        );
+        return;
+      }
+      setOtpToken(typeof json.otpToken === "string" ? json.otpToken : null);
       setResendCooldown(30);
       setStep("otp");
     } catch {
@@ -99,24 +127,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
       return;
     }
 
+    const localBackup = mode === "login" ? loadLocalLedger(cleanMobile) : null;
+
     setLoading(true);
     try {
       const res = await fetch("/api/auth/verify-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           mobile: cleanMobile,
           otp: otp.trim(),
+          otpToken: otpToken || undefined,
           mode,
           shopkeeperName: shopkeeperName.trim(),
           shopName: shopName.trim(),
           shopAddress: shopAddress.trim(),
           shopLogoDataUrl: shopLogoDataUrl || undefined,
+          localBackup: localBackup || undefined,
         }),
       });
-      const json = await res.json();
+      const json = await readJsonSafely(res);
+      if (!json) {
+        setError(`Server API response nahi mila (HTTP ${res.status}).`);
+        return;
+      }
       if (!res.ok) {
-        setError(json.error || "OTP verification failed.");
+        setError(
+          (typeof json.error === "string" && json.error) || "OTP verification failed."
+        );
         return;
       }
       onAuthenticated(json.data as ShopLedgerState, Boolean(json.isNewUser));
@@ -131,6 +170,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
     setMode(nextMode);
     setStep("form");
     setOtp("");
+    setOtpToken(null);
     setResendCooldown(0);
     setError(null);
   }

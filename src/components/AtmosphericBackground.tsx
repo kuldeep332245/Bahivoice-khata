@@ -1,16 +1,28 @@
-import React from "react";
+import React, { useState } from "react";
+import lotusBg from "../assets/lotus-bg.webp";
 
 export const AtmosphericBackground: React.FC = () => {
+  const [imgFailed, setImgFailed] = useState(false);
+
   return (
     <div
       aria-hidden="true"
-      className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#E9EFEA]"
+      className="fixed inset-0 z-0 pointer-events-none overflow-hidden"
+      style={{
+        background:
+          "radial-gradient(circle at 18% 15%, #EDF5EE 0%, #DFECE2 42%, #D3E4D7 100%)",
+      }}
     >
-      <img
-        src="/assets/aistudio/Serene_Watercolor_Lotus_Waves__1__84cf426b.png"
-        alt=""
-        className="w-full h-full object-cover object-center select-none"
-      />
+      {!imgFailed && (
+        <img
+          src={lotusBg}
+          alt=""
+          decoding="async"
+          fetchPriority="high"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover object-center select-none"
+        />
+      )}
       {/* Ultra-light contrast veil so lotus colors stay crisp while foreground cards pop */}
       <div
         className="absolute inset-0"

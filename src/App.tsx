@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -14,26 +14,55 @@ import {
   X,
 } from "lucide-react";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
-import { AdminPanelScreen } from "./components/AdminPanelScreen";
 import { AtmosphericBackground } from "./components/AtmosphericBackground";
 import { AuthScreen } from "./components/AuthScreen";
-import { CustomerDetailScreen } from "./components/CustomerDetailScreen";
-import { DailySummaryModal } from "./components/DailySummaryModal";
-import { DashboardScreen } from "./components/DashboardScreen";
-import { DueCustomersModal } from "./components/DueCustomersModal";
-import { LanguageSelectorModal } from "./components/LanguageSelectorModal";
-import {
-  EditShopProfileModal,
-  HamburgerMenuDrawer,
-  PersonalMessageModal,
-  RecycleBinModal,
-  SecurityBackupModal,
-  WhatsAppSettingsModal,
-} from "./components/MenuAndModals";
-import { NewCustomerModal } from "./components/NewCustomerModal";
 import { PinLockScreen } from "./components/PinLockScreen";
-import { SmartVoiceModal } from "./components/SmartVoiceModal";
-import { SubscriptionModal } from "./components/SubscriptionModal";
+
+const AdminPanelScreen = lazy(() =>
+  import("./components/AdminPanelScreen").then((m) => ({ default: m.AdminPanelScreen }))
+);
+const CustomerDetailScreen = lazy(() =>
+  import("./components/CustomerDetailScreen").then((m) => ({ default: m.CustomerDetailScreen }))
+);
+const DailySummaryModal = lazy(() =>
+  import("./components/DailySummaryModal").then((m) => ({ default: m.DailySummaryModal }))
+);
+const DashboardScreen = lazy(() =>
+  import("./components/DashboardScreen").then((m) => ({ default: m.DashboardScreen }))
+);
+const DueCustomersModal = lazy(() =>
+  import("./components/DueCustomersModal").then((m) => ({ default: m.DueCustomersModal }))
+);
+const LanguageSelectorModal = lazy(() =>
+  import("./components/LanguageSelectorModal").then((m) => ({ default: m.LanguageSelectorModal }))
+);
+const EditShopProfileModal = lazy(() =>
+  import("./components/MenuAndModals").then((m) => ({ default: m.EditShopProfileModal }))
+);
+const HamburgerMenuDrawer = lazy(() =>
+  import("./components/MenuAndModals").then((m) => ({ default: m.HamburgerMenuDrawer }))
+);
+const PersonalMessageModal = lazy(() =>
+  import("./components/MenuAndModals").then((m) => ({ default: m.PersonalMessageModal }))
+);
+const RecycleBinModal = lazy(() =>
+  import("./components/MenuAndModals").then((m) => ({ default: m.RecycleBinModal }))
+);
+const SecurityBackupModal = lazy(() =>
+  import("./components/MenuAndModals").then((m) => ({ default: m.SecurityBackupModal }))
+);
+const WhatsAppSettingsModal = lazy(() =>
+  import("./components/MenuAndModals").then((m) => ({ default: m.WhatsAppSettingsModal }))
+);
+const NewCustomerModal = lazy(() =>
+  import("./components/NewCustomerModal").then((m) => ({ default: m.NewCustomerModal }))
+);
+const SmartVoiceModal = lazy(() =>
+  import("./components/SmartVoiceModal").then((m) => ({ default: m.SmartVoiceModal }))
+);
+const SubscriptionModal = lazy(() =>
+  import("./components/SubscriptionModal").then((m) => ({ default: m.SubscriptionModal }))
+);
 import {
   Customer,
   DateFilterMode,
@@ -175,6 +204,7 @@ export default function App() {
   const language: LanguageCode = ledger?.shop.language || "en";
 
   useEffect(() => {
+    if (!ledger || !isOnline) return;
     fetch("/api/whatsapp/status")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -186,7 +216,7 @@ export default function App() {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [ledger, isOnline]);
 
   // Network listeners & auto-sync when connectivity returns
   useEffect(() => {
@@ -817,12 +847,14 @@ export default function App() {
     return (
       <MotionConfig reducedMotion="user">
         <AtmosphericBackground />
-        <AdminPanelScreen
-          onBackToApp={() => {
-            window.history.pushState(null, "", "/");
-            setIsAdminRoute(false);
-          }}
-        />
+        <Suspense fallback={null}>
+          <AdminPanelScreen
+            onBackToApp={() => {
+              window.history.pushState(null, "", "/");
+              setIsAdminRoute(false);
+            }}
+          />
+        </Suspense>
       </MotionConfig>
     );
   }
@@ -968,57 +1000,61 @@ export default function App() {
     !isShopSubscriptionActive(ledger.shop) && totalEntriesUsed >= FREE_ENTRY_LIMIT;
 
   const subscriptionModalNode = (
-    <AnimatePresence>
-      {showSubscriptionModal && (
-        <SubscriptionModal
-          shop={ledger.shop}
-          totalEntriesUsed={totalEntriesUsed}
-          limitReached={entryQuotaReached}
-          isOnline={isOnline}
-          onPlanUpdated={(updatedLedger) => {
-            saveLocalLedger(updatedLedger, false);
-            setLedger(updatedLedger);
-            setPendingSync(false);
-          }}
-          onClose={() => setShowSubscriptionModal(false)}
-        />
-      )}
-    </AnimatePresence>
+    <Suspense fallback={null}>
+      <AnimatePresence>
+        {showSubscriptionModal && (
+          <SubscriptionModal
+            shop={ledger.shop}
+            totalEntriesUsed={totalEntriesUsed}
+            limitReached={entryQuotaReached}
+            isOnline={isOnline}
+            onPlanUpdated={(updatedLedger) => {
+              saveLocalLedger(updatedLedger, false);
+              setLedger(updatedLedger);
+              setPendingSync(false);
+            }}
+            onClose={() => setShowSubscriptionModal(false)}
+          />
+        )}
+      </AnimatePresence>
+    </Suspense>
   );
 
   if (selectedCustomer) {
     return (
       <MotionConfig reducedMotion="user">
         <AtmosphericBackground />
-        <CustomerDetailScreen
-          shop={ledger.shop}
-          language={language}
-          customer={selectedCustomer}
-          transactions={ledger.transactions}
-          templates={ledger.templates}
-          entryQuotaReached={entryQuotaReached}
-          onRequireSubscription={() => setShowSubscriptionModal(true)}
-          onBack={() => setSelectedCustomerId(null)}
-          onSaveManualEntry={(payload) =>
-            handleSaveManualEntry(selectedCustomer, payload)
-          }
-          onDeleteTransaction={handleDeleteTransaction}
-          onTriggerWhatsApp={({ customer, message, kind }) => {
-            const bal = Math.max(
-              0,
-              getCustomerBalance(customer.id, ledger.transactions)
-            );
-            triggerWhatsAppReceipt({
-              shopState: ledger,
-              customer,
-              kind,
-              amount: bal,
-              oldBalance: bal,
-              newBalance: bal,
-              customMessage: message,
-            });
-          }}
-        />
+        <Suspense fallback={null}>
+          <CustomerDetailScreen
+            shop={ledger.shop}
+            language={language}
+            customer={selectedCustomer}
+            transactions={ledger.transactions}
+            templates={ledger.templates}
+            entryQuotaReached={entryQuotaReached}
+            onRequireSubscription={() => setShowSubscriptionModal(true)}
+            onBack={() => setSelectedCustomerId(null)}
+            onSaveManualEntry={(payload) =>
+              handleSaveManualEntry(selectedCustomer, payload)
+            }
+            onDeleteTransaction={handleDeleteTransaction}
+            onTriggerWhatsApp={({ customer, message, kind }) => {
+              const bal = Math.max(
+                0,
+                getCustomerBalance(customer.id, ledger.transactions)
+              );
+              triggerWhatsAppReceipt({
+                shopState: ledger,
+                customer,
+                kind,
+                amount: bal,
+                oldBalance: bal,
+                newBalance: bal,
+                customMessage: message,
+              });
+            }}
+          />
+        </Suspense>
 
         <AnimatePresence>
           {receiptBanner && (
@@ -1071,23 +1107,25 @@ export default function App() {
     return (
       <MotionConfig reducedMotion="user">
         <AtmosphericBackground />
-        <DashboardScreen
-          shop={ledger.shop}
-          language={language}
-          customers={ledger.customers}
-          transactions={ledger.transactions}
-          reminderTemplate={ledger.templates.reminder}
-          isOnline={isOnline}
-          onSyncNow={async () => {
-            const res = await syncLedgerToCloud(ledger);
-            if (res.synced && res.data) {
-              setLedger(res.data);
-              setPendingSync(false);
-            }
-          }}
-          onSelectCustomer={(cid) => setSelectedCustomerId(cid)}
-          onBack={() => setShowDashboard(false)}
-        />
+        <Suspense fallback={null}>
+          <DashboardScreen
+            shop={ledger.shop}
+            language={language}
+            customers={ledger.customers}
+            transactions={ledger.transactions}
+            reminderTemplate={ledger.templates.reminder}
+            isOnline={isOnline}
+            onSyncNow={async () => {
+              const res = await syncLedgerToCloud(ledger);
+              if (res.synced && res.data) {
+                setLedger(res.data);
+                setPendingSync(false);
+              }
+            }}
+            onSelectCustomer={(cid) => setSelectedCustomerId(cid)}
+            onBack={() => setShowDashboard(false)}
+          />
+        </Suspense>
         {tenKAlertModal}
         {subscriptionModalNode}
       </MotionConfig>
@@ -1714,6 +1752,7 @@ export default function App() {
       </nav>
 
       {/* Modals & Drawers */}
+      <Suspense fallback={null}>
       <AnimatePresence>
         {showMenu && (
           <HamburgerMenuDrawer
@@ -1891,6 +1930,7 @@ export default function App() {
           />
         )}
       </AnimatePresence>
+      </Suspense>
 
       {tenKAlertModal}
       {subscriptionModalNode}
