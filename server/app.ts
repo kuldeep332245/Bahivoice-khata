@@ -502,14 +502,16 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     };
   }
 
-  const ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
+  function getGenAiClient(): GoogleGenAI {
+    return new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
       },
-    },
-  });
+    });
+  }
 
   const app = express();
   const jsonParser = express.json({
@@ -1239,6 +1241,8 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
         res.status(400).json({ error: "No speech or audio command was received." });
         return;
       }
+
+      const ai = getGenAiClient();
 
       let usedAudioFallbackDirectly = false;
       if (!transcriptText && audioBase64) {
