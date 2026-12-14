@@ -15,8 +15,12 @@
   ],
   "rewrites": [
     {
+      "source": "/api/(.*)",
+      "destination": "/api/index?__apiPath=/api/$1"
+    },
+    {
       "source": "/auth/github/callback",
-      "destination": "/api/github-callback"
+      "destination": "/api/index?__apiPath=/auth/github/callback"
     },
     {
       "source": "/((?!assets/|api/|auth/).*)",

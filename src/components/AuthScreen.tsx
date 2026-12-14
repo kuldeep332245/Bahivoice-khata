@@ -109,8 +109,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
       setOtpChannel(json.channel === "whatsapp" ? "whatsapp" : "sms");
       setResendCooldown(30);
       setStep("otp");
-    } catch {
-      setError("Network error while sending OTP. Please check your connection.");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "";
+      setError(
+        msg
+          ? `Network error while sending OTP (${msg}).`
+          : "Network error while sending OTP. Please check your connection."
+      );
     } finally {
       setLoading(false);
     }
