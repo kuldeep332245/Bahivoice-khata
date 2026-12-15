@@ -1700,12 +1700,21 @@ Rules:
     });
   });
 
+  function getOwnerBankDetails() {
+    return {
+      accountHolder: process.env.OWNER_BANK_HOLDER?.trim() || "Kuldeep Singh",
+      accountNumber: process.env.OWNER_BANK_ACCOUNT?.trim() || "365810001978",
+      ifscCode: process.env.OWNER_BANK_IFSC?.trim() || "BARB0SWAROO",
+      bankName: process.env.OWNER_BANK_NAME?.trim() || "Bank of Baroda",
+    };
+  }
+
   // Subscription Config & Plans
   app.get("/api/subscription/config", (_req, res) => {
     const rzpKeyId = process.env.RAZORPAY_KEY_ID?.trim() || "";
     const rzpSecret = process.env.RAZORPAY_KEY_SECRET?.trim() || "";
     const ownerUpiId = process.env.OWNER_UPI_ID?.trim() || "";
-    const ownerUpiName = process.env.OWNER_UPI_NAME?.trim() || "BahiVoice Khata";
+    const ownerUpiName = process.env.OWNER_UPI_NAME?.trim() || "Kuldeep Singh";
     const staticQrUrl = getStaticOwnerQrUrl();
     const defaultPlan = SUBSCRIPTION_PLANS["2m"];
 
@@ -1720,6 +1729,7 @@ Rules:
       ownerUpiConfigured: Boolean(ownerUpiId),
       ownerUpiName,
       staticQrUrl,
+      bankDetails: getOwnerBankDetails(),
     });
   });
 

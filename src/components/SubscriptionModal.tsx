@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   CreditCard,
   Crown,
   Download,
+  Landmark,
   Loader2,
   Lock,
   MessageCircle,
@@ -107,6 +110,20 @@ const DEFAULT_PLANS: PlanOption[] = [
   },
 ];
 
+interface BankDetails {
+  accountHolder: string;
+  accountNumber: string;
+  ifscCode: string;
+  bankName: string;
+}
+
+const DEFAULT_BANK_DETAILS: BankDetails = {
+  accountHolder: "Kuldeep Singh",
+  accountNumber: "365810001978",
+  ifscCode: "BARB0SWAROO",
+  bankName: "Bank of Baroda",
+};
+
 interface SubscriptionConfig {
   freeEntryLimit: number;
   planPriceInr: number;
@@ -117,6 +134,7 @@ interface SubscriptionConfig {
   ownerUpiConfigured: boolean;
   ownerUpiName: string;
   staticQrUrl: string | null;
+  bankDetails?: BankDetails;
 }
 
 interface CreateOrderResponse {
@@ -210,6 +228,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   const [ownerPasscode, setOwnerPasscode] = useState("");
   const [ownerVerifying, setOwnerVerifying] = useState(false);
   const [justActivated, setJustActivated] = useState(false);
+  const [copiedField, setCopiedField] = useState<"account" | "ifsc" | null>(null);
 
   const [notice, setNotice] = useState<{
     type: "success" | "info" | "error";
@@ -566,6 +585,14 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   const qrImageSrc =
     order?.staticQrUrl || config?.staticQrUrl || order?.qrDataUrl || ownerQrAsset;
   const upiLinks = order?.upiLinks || null;
+  const bankDetails = config?.bankDetails || DEFAULT_BANK_DETAILS;
+
+  function handleCopyBankField(field: "account" | "ifsc", value: string) {
+    navigator.clipboard?.writeText(value).then(() => {
+      setCopiedField(field);
+      setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 2000);
+    });
+  }
 
   const activeSub = shop.subscription;
   const receiptNo =
@@ -953,6 +980,82 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Bank Account Transfer Details */}
+              <div className="rounded-xl border border-[#DCE2D9] bg-[#F7FAF7] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[#173B2D] flex items-center gap-1.5">
+                    <Landmark className="w-3.5 h-3.5 text-[#173B2D]" />
+                    <span>Direct Bank Transfer (IMPS / NEFT / UPI)</span>
+                  </span>
+                  <span className="text-[10px] font-semibold text-[#4A554E]">
+                    {bankDetails.bankName}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#68736C]">Account Holder</span>
+                    <span className="font-bold text-[#1E2E27]">
+                      {bankDetails.accountHolder}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#68736C]">A/c Number</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-bold text-[#1E2E27]">
+                        {bankDetails.accountNumber}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyBankField("account", bankDetails.accountNumber)
+                        }
+                        className="px-2 py-0.5 rounded-md bg-white border border-[#B9C9BC] text-[10px] font-bold text-[#173B2D] flex items-center gap-1 cursor-pointer hover:bg-[#E8EFE9]"
+                      >
+                        {copiedField === "account" ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#68736C]">IFSC Code</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-bold text-[#1E2E27]">
+                        {bankDetails.ifscCode}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyBankField("ifsc", bankDetails.ifscCode)}
+                        className="px-2 py-0.5 rounded-md bg-white border border-[#B9C9BC] text-[10px] font-bold text-[#173B2D] flex items-center gap-1 cursor-pointer hover:bg-[#E8EFE9]"
+                      >
+                        {copiedField === "ifsc" ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Optional Razorpay / UPI Deep Links */}

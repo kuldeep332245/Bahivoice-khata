@@ -1260,6 +1260,40 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
               </div>
             </div>
 
+            <details className="border-b border-[#DCE2D9] bg-[#F8FAF7] px-5 py-3 text-xs text-[#1E2E27]">
+              <summary className="font-bold text-[#173B2D] cursor-pointer flex items-center justify-between gap-2">
+                <span>
+                  Auto Payment Verification Kaise Kaam Karta Hai? (Bank: Kuldeep Singh · A/c 365810001978)
+                </span>
+                <span className="text-[10px] font-semibold text-[#D94E1F] shrink-0">
+                  Guide Dekhein ▾
+                </span>
+              </summary>
+              <div className="mt-2.5 space-y-2 text-[11px] text-[#4A554E] leading-relaxed">
+                <div className="rounded-xl bg-white border border-[#DCE2D9] p-2.5 space-y-1">
+                  <p className="font-bold text-[#173B2D]">
+                    Settlement / Bank Transfer Details (Live in Payment Modal):
+                  </p>
+                  <p>
+                    Account Holder: <span className="font-bold text-[#1E2E27]">Kuldeep Singh</span> ·
+                    A/c: <span className="font-mono font-bold text-[#1E2E27]">365810001978</span> ·
+                    IFSC: <span className="font-mono font-bold text-[#1E2E27]">BARB0SWAROO</span> (Bank of Baroda)
+                  </p>
+                </div>
+                <p>
+                  <span className="font-bold text-[#173B2D]">1. 100% Automatic (Razorpay):</span>{" "}
+                  Razorpay mein apna Bank A/c (<code className="font-mono">365810001978</code>) jodein aur{" "}
+                  <code className="font-mono font-bold">RAZORPAY_KEY_ID</code> +{" "}
+                  <code className="font-mono font-bold">RAZORPAY_KEY_SECRET</code> Vercel Env Vars mein daalein. Har UPI/Card payment par plan aur PDF receipt turant auto-activate honge.
+                </p>
+                <p>
+                  <span className="font-bold text-[#173B2D]">2. Personal QR / Bank Transfer Auto-Check:</span>{" "}
+                  Direct QR ya Bank transfer par MacroDroid app se bank credit SMS ko{" "}
+                  <code className="font-mono">/api/subscription/upi-webhook</code> par forward kar sakte hain, ya yahan neeche list se 1-Click <span className="font-bold">Activate</span> kar sakte hain.
+                </p>
+              </div>
+            </details>
+
             {filteredShops.length === 0 ? (
               <div className="py-12 px-5 text-center text-xs text-[#4A554E]">
                 No matching registered shops found.
