@@ -272,6 +272,11 @@ function editDistance(a: string, b: string): number {
 }
 
 export function singleNameMatches(spoken: string, target: string): boolean {
+  const sLow = spoken.trim().toLowerCase();
+  const tLow = target.trim().toLowerCase();
+  if (!sLow || !tLow) return false;
+  if (sLow === tLow) return true;
+
   const a = phoneticCompact(spoken);
   const b = phoneticCompact(target);
   if (!a || !b) return false;

@@ -173,7 +173,7 @@ const TRANSLATIONS: Record<LanguageCode, TranslationKeys> = {
     enterPinPrompt: "Enter your 4-digit shop PIN",
     editShopProfile: "Edit Shop Profile",
     sendPersonalMessage: "Send Personal Message",
-    allCustomers: "Customers",
+    allCustomers: "All Customers",
     dashboard: "Dashboard & Graphs",
   },
   hi: {
@@ -331,7 +331,7 @@ const TRANSLATIONS: Record<LanguageCode, TranslationKeys> = {
     enterPinPrompt: "Apna 4-digit PIN daalein",
     editShopProfile: "Dukaan Profile Edit Karein",
     sendPersonalMessage: "Customer ko Personal Message Bhejein",
-    allCustomers: "Sabhi Grahak",
+    allCustomers: "All Customers",
     dashboard: "Dashboard & Graph",
   },
   mr: {

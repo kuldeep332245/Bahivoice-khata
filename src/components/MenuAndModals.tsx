@@ -628,10 +628,9 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
                   onChange={(e) => handleCustomerPick(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white"
                 >
-                  {customers.map((c) => (
+                  {customers.slice(0, 150).map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} (S/o {c.fatherName} · {c.uniqueId}) —{" "}
-                      {formatINR(getCustomerBalance(c.id, transactions))}
+                      {c.name} (S/o {c.fatherName} · {c.uniqueId})
                     </option>
                   ))}
                 </select>
@@ -1519,7 +1518,7 @@ export const PersonalMessageModal: React.FC<PersonalMessageModalProps> = ({
                 className="w-full h-11 px-3 rounded-xl border border-[#DCE2D9] text-sm text-[#1E2E27] bg-white focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
               >
                 <option value="">-- Enter Mobile Number Manually --</option>
-                {customers.map((c) => (
+                {customers.slice(0, 150).map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name} (S/o {c.fatherName} · {c.uniqueId})
                   </option>

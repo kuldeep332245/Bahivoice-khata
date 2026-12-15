@@ -1,16 +1,11 @@
-import React, { useMemo, useState } from "react";
+import React, { useDeferredValue, useMemo, useState } from "react";
 import { ChevronRight, Search, Users, X } from "lucide-react";
 import { motion } from "motion/react";
 import { Customer, LanguageCode, Transaction } from "../types/ledger";
 import { t } from "../utils/i18n";
-import {
-  formatDateTimeReadable,
-  formatINR,
-  getCustomerBalance,
-} from "../utils/ledgerHelpers";
+import { formatDateTimeReadable, formatINR } from "../utils/ledgerHelpers";
 import {
   ARC_MODAL_VARIANTS,
-  FEED_ROW_VARIANTS,
   SQUASH_TAP,
   STAGED_BACKDROP,
 } from "../utils/motionPresets";
@@ -31,28 +26,41 @@ export const DueCustomersModal: React.FC<DueCustomersModalProps> = ({
   onClose,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredQuery = useDeferredValue(searchQuery);
+  const [visibleLimit, setVisibleLimit] = useState(80);
 
   const dueParties = useMemo(() => {
-    const txStats = new Map<string, { count: number; lastDate: string }>();
+    const txStats = new Map<
+      string,
+      { count: number; lastDate: string; lastMs: number; balance: number }
+    >();
     for (const tx of transactions) {
+      const delta = tx.type === "UDHAAR" ? tx.amount : -tx.amount;
+      const ms = new Date(tx.createdAt).getTime();
       const existing = txStats.get(tx.customerId);
       if (!existing) {
-        txStats.set(tx.customerId, { count: 1, lastDate: tx.createdAt });
+        txStats.set(tx.customerId, {
+          count: 1,
+          lastDate: tx.createdAt,
+          lastMs: ms,
+          balance: delta,
+        });
       } else {
         existing.count += 1;
-        if (new Date(tx.createdAt).getTime() > new Date(existing.lastDate).getTime()) {
+        existing.balance += delta;
+        if (ms > existing.lastMs) {
           existing.lastDate = tx.createdAt;
+          existing.lastMs = ms;
         }
       }
     }
 
     return customers
       .map((customer) => {
-        const balance = getCustomerBalance(customer.id, transactions);
         const stats = txStats.get(customer.id);
         return {
           customer,
-          balance,
+          balance: stats?.balance || 0,
           entryCount: stats?.count || 0,
           lastDate: stats?.lastDate || null,
         };
@@ -67,7 +75,7 @@ export const DueCustomersModal: React.FC<DueCustomersModalProps> = ({
   );
 
   const filteredDueParties = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     if (!q) return dueParties;
     return dueParties.filter(({ customer }) => {
       return (
@@ -77,7 +85,7 @@ export const DueCustomersModal: React.FC<DueCustomersModalProps> = ({
         customer.mobile.includes(q)
       );
     });
-  }, [dueParties, searchQuery]);
+  }, [dueParties, deferredQuery]);
 
   return (
     <motion.div
@@ -131,7 +139,10 @@ export const DueCustomersModal: React.FC<DueCustomersModalProps> = ({
           <input
             type="search"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setVisibleLimit(80);
+            }}
             placeholder="Party name, pita ka naam, ID ya mobile search karein..."
             className="w-full h-11 pl-10 pr-4 rounded-xl border border-[#DCE2D9] bg-white text-sm text-[#1E2E27] placeholder:text-[#68736C] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
           />
@@ -149,56 +160,64 @@ export const DueCustomersModal: React.FC<DueCustomersModalProps> = ({
               </p>
             </div>
           ) : (
-            filteredDueParties.map(({ customer, balance, entryCount, lastDate }, idx) => (
-              <motion.button
-                key={customer.id}
-                type="button"
-                custom={idx}
-                variants={FEED_ROW_VARIANTS}
-                initial="hidden"
-                animate="visible"
-                whileTap={SQUASH_TAP}
-                onClick={() => {
-                  onSelectCustomer(customer.id);
-                  onClose();
-                }}
-                className="w-full px-4 py-3.5 hover:bg-[#E8EFE9] active:bg-[#DDE6DE] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-mono font-bold text-[#68736C] shrink-0">
-                      #{idx + 1}
-                    </span>
-                    <span className="text-sm font-bold text-[#1E2E27] truncate">
-                      {customer.name}
-                    </span>
-                    <span className="text-[11px] font-mono text-[#68736C] shrink-0">
-                      {customer.uniqueId}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#4A554E] mt-0.5 truncate">
-                    {t(language, "fatherPrefix")} {customer.fatherName}
-                    {customer.mobile ? ` · +91 ${customer.mobile}` : ""}
-                  </p>
-                  <p className="text-[11px] text-[#68736C] mt-0.5">
-                    {entryCount} {entryCount === 1 ? "entry" : "entries"}
-                    {lastDate ? ` · Last: ${formatDateTimeReadable(lastDate)}` : ""}
-                  </p>
-                </div>
+            <>
+              {filteredDueParties
+                .slice(0, visibleLimit)
+                .map(({ customer, balance, entryCount, lastDate }, idx) => (
+                  <button
+                    key={customer.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectCustomer(customer.id);
+                      onClose();
+                    }}
+                    className="w-full px-4 py-3.5 hover:bg-[#E8EFE9] active:bg-[#DDE6DE] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-mono font-bold text-[#68736C] shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <span className="text-sm font-bold text-[#1E2E27] truncate">
+                          {customer.name}
+                        </span>
+                        <span className="text-[11px] font-mono text-[#68736C] shrink-0">
+                          {customer.uniqueId}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#4A554E] mt-0.5 truncate">
+                        {t(language, "fatherPrefix")} {customer.fatherName}
+                        {customer.mobile ? ` · +91 ${customer.mobile}` : ""}
+                      </p>
+                      <p className="text-[11px] text-[#68736C] mt-0.5">
+                        {entryCount} {entryCount === 1 ? "entry" : "entries"}
+                        {lastDate ? ` · Last: ${formatDateTimeReadable(lastDate)}` : ""}
+                      </p>
+                    </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <div className="text-right">
-                    <p className="text-base font-bold font-mono tabular-nums text-red-600">
-                      {formatINR(balance)}
-                    </p>
-                    <p className="text-[11px] font-semibold text-red-600">
-                      {t(language, "due")}
-                    </p>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[#68736C]" />
-                </div>
-              </motion.button>
-            ))
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right">
+                        <p className="text-base font-bold font-mono tabular-nums text-red-600">
+                          {formatINR(balance)}
+                        </p>
+                        <p className="text-[11px] font-semibold text-red-600">
+                          {t(language, "due")}
+                        </p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#68736C]" />
+                    </div>
+                  </button>
+                ))}
+              {filteredDueParties.length > visibleLimit && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + 100)}
+                  className="w-full py-2.5 text-xs font-bold text-[#173B2D] bg-[#E8EFE9] hover:bg-[#DCE6DE] cursor-pointer"
+                >
+                  Load More ({filteredDueParties.length - visibleLimit} remaining)
+                </button>
+              )}
+            </>
           )}
         </div>
       </motion.div>

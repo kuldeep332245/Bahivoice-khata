@@ -1,16 +1,11 @@
-import React from "react";
+import React, { useMemo, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, IndianRupee, X } from "lucide-react";
 import { motion } from "motion/react";
 import { Customer, DateFilterMode, LanguageCode, Transaction } from "../types/ledger";
 import { t } from "../utils/i18n";
-import {
-  filterTransactionsByDate,
-  formatINR,
-  getCustomerBalance,
-} from "../utils/ledgerHelpers";
+import { filterTransactionsByDate, formatINR } from "../utils/ledgerHelpers";
 import {
   ARC_MODAL_VARIANTS,
-  FEED_ROW_VARIANTS,
   SQUASH_TAP,
   STAGED_BACKDROP,
 } from "../utils/motionPresets";
@@ -34,30 +29,52 @@ export const DailySummaryModal: React.FC<DailySummaryModalProps> = ({
   onSelectCustomer,
   onClose,
 }) => {
-  const filteredTx = filterTransactionsByDate(transactions, dateFilter, customDate);
+  const [visibleLimit, setVisibleLimit] = useState(80);
 
-  const totalUdhaar = filteredTx
-    .filter((tx) => tx.type === "UDHAAR")
-    .reduce((sum, tx) => sum + tx.amount, 0);
+  const filteredTx = useMemo(
+    () => filterTransactionsByDate(transactions, dateFilter, customDate),
+    [transactions, dateFilter, customDate]
+  );
 
-  const totalJama = filteredTx
-    .filter((tx) => tx.type === "JAMA")
-    .reduce((sum, tx) => sum + tx.amount, 0);
+  const { totalUdhaar, totalJama, netCashflow } = useMemo(() => {
+    let udhaar = 0;
+    let jama = 0;
+    for (const tx of filteredTx) {
+      if (tx.type === "UDHAAR") udhaar += tx.amount;
+      else jama += tx.amount;
+    }
+    return { totalUdhaar: udhaar, totalJama: jama, netCashflow: jama - udhaar };
+  }, [filteredTx]);
 
-  const netCashflow = totalJama - totalUdhaar;
+  const { dueCustomers, totalPendingMarketUdhaar, totalAdvanceMarket } = useMemo(() => {
+    const balMap = new Map<string, number>();
+    for (const tx of transactions) {
+      balMap.set(
+        tx.customerId,
+        (balMap.get(tx.customerId) || 0) + (tx.type === "UDHAAR" ? tx.amount : -tx.amount)
+      );
+    }
+    const dues: Array<{ customer: Customer; balance: number }> = [];
+    let pendingSum = 0;
+    let advanceSum = 0;
+    for (const c of customers) {
+      const bal = balMap.get(c.id) || 0;
+      if (bal > 0) {
+        pendingSum += bal;
+        dues.push({ customer: c, balance: bal });
+      } else if (bal < 0) {
+        advanceSum += Math.abs(bal);
+      }
+    }
+    dues.sort((a, b) => b.balance - a.balance);
+    return {
+      dueCustomers: dues,
+      totalPendingMarketUdhaar: pendingSum,
+      totalAdvanceMarket: advanceSum,
+    };
+  }, [customers, transactions]);
 
-  const customerBalances = customers
-    .map((c) => ({
-      customer: c,
-      balance: getCustomerBalance(c.id, transactions),
-    }))
-    .sort((a, b) => b.balance - a.balance);
-
-  const totalPendingMarketUdhaar = customerBalances
-    .filter((cb) => cb.balance > 0)
-    .reduce((sum, cb) => sum + cb.balance, 0);
-
-  const pendingCustomersCount = customerBalances.filter((cb) => cb.balance > 0).length;
+  const pendingCustomersCount = dueCustomers.length;
 
   const filterTitle =
     dateFilter === "today"
@@ -67,10 +84,6 @@ export const DailySummaryModal: React.FC<DailySummaryModalProps> = ({
       : dateFilter === "custom"
       ? customDate
       : t(language, "allEntries");
-
-  const totalAdvanceMarket = customerBalances
-    .filter((cb) => cb.balance < 0)
-    .reduce((sum, cb) => sum + Math.abs(cb.balance), 0);
 
   return (
     <motion.div
@@ -174,22 +187,16 @@ export const DailySummaryModal: React.FC<DailySummaryModalProps> = ({
             Customers with Pending Balance
           </h3>
           <div className="divide-y divide-[#E6EBE2] border border-[#DCE2D9] rounded-xl overflow-hidden">
-            {customerBalances.filter((cb) => cb.balance > 0).length === 0 ? (
+            {dueCustomers.length === 0 ? (
               <p className="p-4 text-xs text-[#68736C] text-center bg-[#F4F3EC]">
                 No pending udhaar due in the market!
               </p>
             ) : (
-              customerBalances
-                .filter((cb) => cb.balance > 0)
-                .map(({ customer, balance }, idx) => (
-                  <motion.button
+              <>
+                {dueCustomers.slice(0, visibleLimit).map(({ customer, balance }) => (
+                  <button
                     key={customer.id}
                     type="button"
-                    custom={idx}
-                    variants={FEED_ROW_VARIANTS}
-                    initial="hidden"
-                    animate="visible"
-                    whileTap={SQUASH_TAP}
                     onClick={() => {
                       onSelectCustomer(customer.id);
                       onClose();
@@ -213,8 +220,18 @@ export const DailySummaryModal: React.FC<DailySummaryModalProps> = ({
                         {t(language, "due")}
                       </p>
                     </div>
-                  </motion.button>
-                ))
+                  </button>
+                ))}
+                {dueCustomers.length > visibleLimit && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((prev) => prev + 100)}
+                    className="w-full py-2.5 text-xs font-bold text-[#173B2D] bg-[#E8EFE9] hover:bg-[#DCE6DE] cursor-pointer"
+                  >
+                    Load More ({dueCustomers.length - visibleLimit} remaining)
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

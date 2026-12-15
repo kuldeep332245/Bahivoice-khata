@@ -18,7 +18,6 @@ import {
   buildWhatsAppMessage,
   buildWhatsAppUrl,
   formatINR,
-  getCustomerBalance,
   toLocalDateKey,
 } from "../utils/ledgerHelpers";
 import {
@@ -100,10 +99,17 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   }
 
   const customerBalances = useMemo(() => {
+    const balMap = new Map<string, number>();
+    for (const tx of transactions) {
+      balMap.set(
+        tx.customerId,
+        (balMap.get(tx.customerId) || 0) + (tx.type === "UDHAAR" ? tx.amount : -tx.amount)
+      );
+    }
     return customers
       .map((c) => ({
         customer: c,
-        balance: getCustomerBalance(c.id, transactions),
+        balance: balMap.get(c.id) || 0,
       }))
       .sort((a, b) => b.balance - a.balance);
   }, [customers, transactions]);

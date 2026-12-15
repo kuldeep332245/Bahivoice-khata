@@ -422,9 +422,11 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
   const STORE_FILE = path.join(DATA_DIR, "ledger-store.json");
 
   let memoryStoreCache: StoreShape | null = null;
+  let diskWriteInFlight = false;
+  let diskWriteQueued = false;
 
   function ensureStore(): StoreShape {
-    if (IS_VERCEL && memoryStoreCache) {
+    if (memoryStoreCache) {
       return memoryStoreCache;
     }
     try {
@@ -438,7 +440,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
           },
           otps: {},
         };
-        fs.writeFileSync(STORE_FILE, JSON.stringify(initial, null, 2), "utf8");
+        fs.writeFileSync(STORE_FILE, JSON.stringify(initial), "utf8");
         memoryStoreCache = initial;
         return initial;
       }
@@ -463,7 +465,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
         if (!fs.existsSync(DATA_DIR)) {
           fs.mkdirSync(DATA_DIR, { recursive: true });
         }
-        fs.writeFileSync(STORE_FILE, JSON.stringify(fallback, null, 2), "utf8");
+        fs.writeFileSync(STORE_FILE, JSON.stringify(fallback), "utf8");
       } catch {
         // Ignore read-only errors in ephemeral environments; memoryStoreCache retains state
       }
@@ -471,16 +473,29 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     }
   }
 
+  async function flushStoreToDisk() {
+    if (diskWriteInFlight) {
+      diskWriteQueued = true;
+      return;
+    }
+    diskWriteInFlight = true;
+    try {
+      do {
+        diskWriteQueued = false;
+        const snapshot = memoryStoreCache;
+        if (!snapshot) break;
+        const serialized = JSON.stringify(snapshot);
+        await fs.promises.mkdir(DATA_DIR, { recursive: true }).catch(() => {});
+        await fs.promises.writeFile(STORE_FILE, serialized, "utf8").catch(() => {});
+      } while (diskWriteQueued);
+    } finally {
+      diskWriteInFlight = false;
+    }
+  }
+
   function saveStore(store: StoreShape) {
     memoryStoreCache = store;
-    try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-      }
-      fs.writeFileSync(STORE_FILE, JSON.stringify(store), "utf8");
-    } catch {
-      // Ignore write failures in stateless serverless environments
-    }
+    void flushStoreToDisk();
   }
 
   function normalizeMobile(mobile: string): string {

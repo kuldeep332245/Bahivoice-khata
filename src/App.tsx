@@ -91,7 +91,6 @@ import {
 import {
   ANTICIPATION_HOVER,
   ARC_MODAL_VARIANTS,
-  FEED_ROW_VARIANTS,
   POSE_STAGE_VARIANTS,
   SLOW_IN_OUT_TRANSITION,
   SQUASH_TAP,
@@ -201,12 +200,10 @@ export default function App() {
     balance: number;
   } | null>(null);
 
-  // Toast / Receipt Banner
+  // Toast notice (non-WhatsApp feedback only; WhatsApp sends directly without confirmation prompt)
   const [receiptBanner, setReceiptBanner] = useState<{
     title: string;
     subtitle: string;
-    waUrl?: string;
-    offlineQueued?: boolean;
   } | null>(null);
 
   const [serverWaGateway, setServerWaGateway] = useState<{
@@ -1285,28 +1282,14 @@ export default function App() {
                   {receiptBanner.subtitle}
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {receiptBanner.waUrl && (
-                  <motion.a
-                    whileTap={SQUASH_TAP}
-                    href={receiptBanner.waUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span>Send</span>
-                  </motion.a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setReceiptBanner(null)}
-                  aria-label="Dismiss"
-                  className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptBanner(null)}
+                aria-label="Dismiss"
+                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </motion.div>
           )}
         </AnimatePresence>
@@ -1425,7 +1408,7 @@ export default function App() {
         </div>
       )}
 
-      {/* WhatsApp Receipt Confirmation Banner */}
+      {/* Action Toast */}
       <AnimatePresence>
       {receiptBanner && (
         <motion.div
@@ -1448,28 +1431,14 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {receiptBanner.waUrl && (
-                <motion.a
-                  whileTap={SQUASH_TAP}
-                  href={receiptBanner.waUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>Send WhatsApp</span>
-                </motion.a>
-              )}
-              <button
-                type="button"
-                onClick={() => setReceiptBanner(null)}
-                aria-label="Dismiss notification"
-                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setReceiptBanner(null)}
+              aria-label="Dismiss notification"
+              className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </motion.div>
       )}
@@ -1510,7 +1479,7 @@ export default function App() {
             </div>
 
             {/* Date Filter & Customers Bar: Today -> Yesterday -> Calendar -> All Customers -> All Entries */}
-            <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-[#173B2D] border border-[#0E281E] rounded-xl shadow-md">
+            <div className="grid grid-cols-6 sm:flex sm:items-center gap-1.5 p-1.5 bg-[#173B2D] border border-[#0E281E] rounded-xl shadow-md">
               {(
                 [
                   { id: "today", label: t(language, "today") },
@@ -1527,7 +1496,7 @@ export default function App() {
                       setHomeTab("feed");
                       setDateFilter(item.id);
                     }}
-                    className={`relative flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                    className={`col-span-2 sm:flex-1 relative min-h-[38px] px-2.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                       active
                         ? "text-[#173B2D]"
                         : "text-emerald-100/90 hover:bg-white/12 hover:text-white"
@@ -1546,7 +1515,7 @@ export default function App() {
               })}
 
               <label
-                className={`relative min-h-[38px] px-2.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`col-span-2 sm:w-auto relative min-h-[38px] px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                   homeTab === "feed" && dateFilter === "custom"
                     ? "bg-white text-[#173B2D] shadow-sm"
                     : "text-emerald-100/90 hover:bg-white/12 hover:text-white"
@@ -1562,7 +1531,7 @@ export default function App() {
                     setDateFilter("custom");
                   }}
                   aria-label="Custom date picker"
-                  className="bg-transparent text-xs font-bold focus:outline-none w-[108px] cursor-pointer"
+                  className="bg-transparent text-[11px] sm:text-xs font-bold focus:outline-none w-[92px] sm:w-[108px] cursor-pointer"
                 />
               </label>
 
@@ -1570,7 +1539,7 @@ export default function App() {
                 type="button"
                 whileTap={SQUASH_TAP}
                 onClick={() => setHomeTab("customers")}
-                className={`relative min-h-[38px] px-2.5 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`col-span-3 sm:flex-1 relative min-h-[38px] px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
                   homeTab === "customers"
                     ? "text-[#173B2D]"
                     : "text-emerald-100/90 hover:bg-white/12 hover:text-white"
@@ -1585,7 +1554,7 @@ export default function App() {
                 )}
                 <Users className="w-3.5 h-3.5 shrink-0 relative z-10" />
                 <span className="relative z-10">
-                  {t(language, "allCustomers")} ({ledger.customers.length})
+                  {t(language, "allCustomers")} ({ledger.customers.length.toLocaleString("en-IN")})
                 </span>
               </motion.button>
 
@@ -1596,7 +1565,7 @@ export default function App() {
                   setHomeTab("feed");
                   setDateFilter("all");
                 }}
-                className={`relative min-h-[38px] px-2.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                className={`col-span-3 sm:flex-1 relative min-h-[38px] px-2.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                   homeTab === "feed" && dateFilter === "all"
                     ? "text-[#173B2D]"
                     : "text-emerald-100/90 hover:bg-white/12 hover:text-white"
