@@ -8,8 +8,8 @@ export interface WavRecorderHandle {
   cancel: () => void;
 }
 
-function downsampleTo16k(input: Float32Array, inputSampleRate: number): Int16Array {
-  const targetRate = 16000;
+function downsampleTo8k(input: Float32Array, inputSampleRate: number): Int16Array {
+  const targetRate = 8000;
   if (inputSampleRate === targetRate) {
     const out = new Int16Array(input.length);
     for (let i = 0; i < input.length; i++) {
@@ -93,7 +93,8 @@ export async function startWavVoiceRecorder(options?: {
     audio: {
       echoCancellation: true,
       noiseSuppression: true,
-      autoGainControl: true,
+      autoGainControl: false,
+      channelCount: 1,
     },
   });
 
@@ -108,6 +109,13 @@ export async function startWavVoiceRecorder(options?: {
   }
 
   const source = audioCtx.createMediaStreamSource(stream);
+  const highPass = audioCtx.createBiquadFilter();
+  highPass.type = "highpass";
+  highPass.frequency.value = 140;
+  const lowPass = audioCtx.createBiquadFilter();
+  lowPass.type = "lowpass";
+  lowPass.frequency.value = 3800;
+
   const analyser = audioCtx.createAnalyser();
   analyser.fftSize = 1024;
   const processor = audioCtx.createScriptProcessor(4096, 1, 1);
@@ -119,18 +127,18 @@ export async function startWavVoiceRecorder(options?: {
   const startedAt = Date.now();
   let stopped = false;
 
-  const noSpeechTimeoutMs = options?.noSpeechTimeoutMs ?? 10000;
-  const trailingSilenceMs = options?.trailingSilenceMs ?? 1500;
-  const maxDurationMs = options?.maxDurationMs ?? 15000;
+  const noSpeechTimeoutMs = options?.noSpeechTimeoutMs ?? 3000;
+  const trailingSilenceMs = options?.trailingSilenceMs ?? 750;
+  const maxDurationMs = options?.maxDurationMs ?? 12000;
 
   let speechDetected = false;
   let speechFrames = 0;
-  let ambientFloor = 0.005;
+  let ambientFloor = 0.008;
   let ambientSamples = 0;
   let lastSpeechTime = Date.now();
   let autoTriggered = false;
 
-  // Hard 10-second no-speech timer (guaranteed even if onaudioprocess throttles)
+  // Hard 3-second no-speech timer (guaranteed even if onaudioprocess throttles)
   const noSpeechTimer = window.setTimeout(() => {
     if (!stopped && !speechDetected && !autoTriggered) {
       autoTriggered = true;
@@ -181,15 +189,16 @@ export async function startWavVoiceRecorder(options?: {
     const rms = Math.sqrt(sumSq / channelData.length);
     const now = Date.now();
 
-    // Calibrate ambient room noise in first ~300ms
-    if (now - startedAt < 320) {
+    // Measure shop ambient noise floor in first 220ms so side chatter is ignored
+    if (now - startedAt < 220) {
       ambientFloor =
         (ambientFloor * ambientSamples + rms) / (ambientSamples + 1);
       ambientSamples++;
       return;
     }
 
-    const threshold = Math.max(0.0075, Math.min(0.035, ambientFloor * 2.4));
+    // Near-field gate: ignore quiet side/background voices
+    const threshold = Math.max(0.014, Math.min(0.06, ambientFloor * 2.8));
 
     if (rms > threshold) {
       speechFrames++;
@@ -199,18 +208,25 @@ export async function startWavVoiceRecorder(options?: {
         window.clearTimeout(noSpeechTimer);
         options?.onSpeechDetected?.();
       }
-    } else if (
-      speechDetected &&
-      !autoTriggered &&
-      now - lastSpeechTime > trailingSilenceMs &&
-      now - startedAt > 950
-    ) {
-      autoTriggered = true;
-      options?.onAutoSilenceStop?.();
+    } else {
+      if (!speechDetected) {
+        speechFrames = 0;
+      }
+      if (
+        speechDetected &&
+        !autoTriggered &&
+        now - lastSpeechTime > trailingSilenceMs &&
+        now - startedAt > 550
+      ) {
+        autoTriggered = true;
+        options?.onAutoSilenceStop?.();
+      }
     }
   };
 
-  source.connect(analyser);
+  source.connect(highPass);
+  highPass.connect(lowPass);
+  lowPass.connect(analyser);
   analyser.connect(processor);
   processor.connect(silentGain);
   silentGain.connect(audioCtx.destination);
@@ -224,6 +240,8 @@ export async function startWavVoiceRecorder(options?: {
     try {
       processor.disconnect();
       analyser.disconnect();
+      lowPass.disconnect();
+      highPass.disconnect();
       source.disconnect();
       silentGain.disconnect();
     } catch {
@@ -249,8 +267,8 @@ export async function startWavVoiceRecorder(options?: {
         offset += c.length;
       }
 
-      const pcm16 = downsampleTo16k(merged, sampleRate);
-      const blob = encodeWavFromInt16(pcm16, 16000);
+      const pcm16 = downsampleTo8k(merged, sampleRate);
+      const blob = encodeWavFromInt16(pcm16, 8000);
       return { blob, durationSec, peakLevel, speechDetected };
     },
     cancel: () => {

@@ -355,7 +355,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       className="relative z-10 min-h-screen pb-12"
     >
       {/* Top Bar matching rich forest emerald hierarchy */}
-      <header className="sticky top-0 z-30 bg-[#173B2D]/96 backdrop-blur-md border-b border-[#0E281E] text-white shadow-md">
+      <header className="sticky top-0 z-30 bg-[#173B2D] border-b border-[#0E281E] text-white shadow-md">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <motion.button
@@ -448,7 +448,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             transition={FOLLOW_THROUGH_SPRING}
-            className="lg:col-span-5 bg-white/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl p-5 shadow-md shadow-[#173B2D]/10"
+            className="lg:col-span-5 bg-white/[0.98] border border-[#B9C9BC] rounded-2xl p-5 shadow-md shadow-[#173B2D]/10"
           >
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center gap-2.5">
@@ -586,7 +586,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             initial={{ opacity: 0, y: 20, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             transition={{ ...FOLLOW_THROUGH_SPRING, delay: 0.05 }}
-            className="lg:col-span-7 bg-[#FCFBF7]/95 backdrop-blur-md border border-[#DCE2D9] rounded-2xl p-5 shadow-xs space-y-5"
+            className="lg:col-span-7 bg-[#FCFBF7]/95 border border-[#DCE2D9] rounded-2xl p-5 shadow-xs space-y-5"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -880,7 +880,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </div>
 
         {/* High Udhaar Customers (>= ₹10,000) Section */}
-        <section className="bg-[#FCFBF7]/95 backdrop-blur-md border border-[#DCE2D9] rounded-2xl overflow-hidden shadow-xs">
+        <section className="bg-[#FCFBF7]/95 border border-[#DCE2D9] rounded-2xl overflow-hidden shadow-xs">
           <div className="px-5 py-3.5 border-b border-[#E6EBE2] flex items-center justify-between">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />

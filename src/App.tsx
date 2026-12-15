@@ -17,6 +17,7 @@ import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { AtmosphericBackground } from "./components/AtmosphericBackground";
 import { AuthScreen } from "./components/AuthScreen";
 import { PinLockScreen } from "./components/PinLockScreen";
+import { SmartVoiceModal } from "./components/SmartVoiceModal";
 
 const AdminPanelScreen = lazy(() =>
   import("./components/AdminPanelScreen").then((m) => ({ default: m.AdminPanelScreen }))
@@ -56,9 +57,6 @@ const WhatsAppSettingsModal = lazy(() =>
 );
 const NewCustomerModal = lazy(() =>
   import("./components/NewCustomerModal").then((m) => ({ default: m.NewCustomerModal }))
-);
-const SmartVoiceModal = lazy(() =>
-  import("./components/SmartVoiceModal").then((m) => ({ default: m.SmartVoiceModal }))
 );
 const SubscriptionModal = lazy(() =>
   import("./components/SubscriptionModal").then((m) => ({ default: m.SubscriptionModal }))
@@ -903,7 +901,7 @@ export default function App() {
           initial="hidden"
           animate="visible"
           exit="exit"
-          className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] bg-slate-950/60 flex items-center justify-center p-4"
         >
           <motion.div
             variants={ARC_MODAL_VARIANTS}
@@ -1139,7 +1137,7 @@ export default function App() {
     <AtmosphericBackground />
     <div className="relative z-10 min-h-screen pb-24">
       {/* Compact Sticky Top Header */}
-      <header className="sticky top-0 z-30 bg-[#173B2D]/96 backdrop-blur-md border-b border-[#0E281E] text-white shadow-md">
+      <header className="sticky top-0 z-30 bg-[#173B2D] border-b border-[#0E281E] text-white shadow-md">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3">
           <motion.button
             type="button"
@@ -1182,7 +1180,7 @@ export default function App() {
 
       {/* Offline / Pending Sync Notice */}
       {(!isOnline || pendingSync) && (
-        <div className="bg-[#FAF0EA]/95 backdrop-blur-xs border-b border-[#E9C8B6] px-4 py-2">
+        <div className="bg-[#FAF0EA]/95 border-b border-[#E9C8B6] px-4 py-2">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 text-xs text-[#9A3D17]">
             <div className="flex items-center gap-2 font-medium">
               <WifiOff className="w-4 h-4 shrink-0" />
@@ -1222,7 +1220,7 @@ export default function App() {
           exit="exit"
           className="max-w-6xl mx-auto px-4 sm:px-6 pt-3"
         >
-          <div className="rounded-2xl bg-[#FCFBF7]/95 backdrop-blur-md border border-[#DCE2D9] text-[#1E2E27] px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
+          <div className="rounded-2xl bg-[#FCFBF7]/95 border border-[#DCE2D9] text-[#1E2E27] px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
             <div className="flex items-start gap-2.5 min-w-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               <div className="min-w-0">
@@ -1272,7 +1270,7 @@ export default function App() {
                 type="button"
                 whileTap={SQUASH_TAP}
                 onClick={() => setShowSummaryModal(true)}
-                className="bg-white/96 backdrop-blur-md border border-[#B9C9BC] border-l-4 border-l-red-600 rounded-xl px-3.5 py-2.5 text-left shadow-md shadow-[#173B2D]/8 cursor-pointer"
+                className="bg-white/[0.98] border border-[#B9C9BC] border-l-4 border-l-red-600 rounded-xl px-3.5 py-2.5 text-left shadow-md shadow-[#173B2D]/8 cursor-pointer"
               >
                 <p className="text-[11px] font-bold text-red-700 uppercase tracking-wide">
                   {t(language, "udhaar")}
@@ -1285,7 +1283,7 @@ export default function App() {
                 type="button"
                 whileTap={SQUASH_TAP}
                 onClick={() => setShowSummaryModal(true)}
-                className="bg-white/96 backdrop-blur-md border border-[#B9C9BC] border-l-4 border-l-emerald-600 rounded-xl px-3.5 py-2.5 text-left shadow-md shadow-[#173B2D]/8 cursor-pointer"
+                className="bg-white/[0.98] border border-[#B9C9BC] border-l-4 border-l-emerald-600 rounded-xl px-3.5 py-2.5 text-left shadow-md shadow-[#173B2D]/8 cursor-pointer"
               >
                 <p className="text-[11px] font-bold text-emerald-700 uppercase tracking-wide">
                   {t(language, "jama")}
@@ -1297,7 +1295,7 @@ export default function App() {
             </div>
 
             {/* Date Filter & Customers Bar */}
-            <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-[#173B2D]/94 backdrop-blur-md border border-[#0E281E] rounded-xl shadow-md">
+            <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-[#173B2D] border border-[#0E281E] rounded-xl shadow-md">
               {(
                 [
                   { id: "today", label: t(language, "today") },
@@ -1384,7 +1382,7 @@ export default function App() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t(language, "searchPlaceholder")}
-                className="w-full h-11 pl-10 pr-4 rounded-xl border border-[#B9C9BC] bg-white/96 backdrop-blur-md text-sm text-[#1E2E27] placeholder:text-[#68736C] shadow-sm focus:outline-none focus:ring-2 focus:ring-[#173B2D]"
+                className="w-full h-11 pl-10 pr-4 rounded-xl border border-[#B9C9BC] bg-white/[0.98] text-sm text-[#1E2E27] placeholder:text-[#68736C] shadow-sm focus:outline-none focus:ring-2 focus:ring-[#173B2D]"
               />
             </div>
 
@@ -1403,7 +1401,7 @@ export default function App() {
                 initial="hidden"
                 animate="visible"
                 exit="exit"
-                className="bg-white/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10"
+                className="bg-white/[0.98] border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10"
               >
                 {filteredCustomersList.length === 0 ? (
                   <div className="py-12 px-5 text-center text-sm text-[#68736C]">
@@ -1493,7 +1491,7 @@ export default function App() {
                 initial="hidden"
                 animate="visible"
                 exit="exit"
-                className="bg-white/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10"
+                className="bg-white/[0.98] border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10"
               >
                 {filteredLifoTransactions.length === 0 ? (
                   <div className="py-12 px-5 text-center space-y-2">
@@ -1616,7 +1614,7 @@ export default function App() {
 
           {/* Desktop Secondary Column: Live Totals & Customer Quick Access */}
           <aside className="hidden lg:block lg:col-span-4 space-y-4">
-            <div className="bg-white/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl p-5 space-y-4 shadow-lg shadow-[#173B2D]/10">
+            <div className="bg-white/[0.98] border border-[#B9C9BC] rounded-2xl p-5 space-y-4 shadow-lg shadow-[#173B2D]/10">
               <h2 className="text-sm font-bold text-[#173B2D]">
                 {t(language, "dailySummary")}
               </h2>
@@ -1650,7 +1648,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="bg-white/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10">
+            <div className="bg-white/[0.98] border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10">
               <div className="px-5 py-3.5 border-b border-[#DCE2D9] bg-[#F4F7F4] flex items-center justify-between">
                 <h2 className="text-sm font-bold text-[#173B2D]">
                   Customers ({ledger.customers.length})
@@ -1705,7 +1703,7 @@ export default function App() {
       </main>
 
       {/* Bottom Thumb-Zone Bar: Add Customer (+), Large MIC, Daily Summary */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 bg-[#173B2D]/96 backdrop-blur-lg border-t border-[#285A45] pb-safe shadow-[0_-4px_20px_rgba(12,34,25,0.22)]">
+      <nav className="fixed bottom-0 left-0 right-0 z-30 bg-[#173B2D] border-t border-[#285A45] pb-safe shadow-[0_-4px_20px_rgba(12,34,25,0.22)]">
         <div className="max-w-xl mx-auto px-4 h-16 grid grid-cols-3 items-center">
           <motion.button
             type="button"

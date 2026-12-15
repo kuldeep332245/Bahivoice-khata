@@ -192,12 +192,12 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       rec.continuous = false;
       let errored = false;
 
-      // Strict 10-second no-speech auto-off for SpeechRecognition too
+      // Strict 3-second no-speech auto-off for SpeechRecognition
       noSpeechTimerRef.current = window.setTimeout(() => {
         if (!hasSpokenRef.current && !cancelledRef.current) {
           handleNoSpeechAutoClose();
         }
-      }, 10000);
+      }, 3000);
 
       rec.onresult = (event) => {
         let full = "";
@@ -219,7 +219,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
             if (!cancelledRef.current && !stoppingRef.current) {
               stopAndAnalyze();
             }
-          }, 1800);
+          }, 900);
         }
         speechTextRef.current = trimmed;
         setCommandText(trimmed);
@@ -236,6 +236,14 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
         setIsListening(false);
         if (ev.error === "no-speech") {
           handleNoSpeechAutoClose();
+        } else if (
+          !hasSpokenRef.current &&
+          (ev.error === "network" ||
+            ev.error === "service-not-allowed" ||
+            ev.error === "language-not-supported" ||
+            ev.error === "audio-capture")
+        ) {
+          startWavCaptureOnly();
         } else if (ev.error !== "aborted") {
           setMicPermissionError(
             "Microphone blocked ya unavailable hai. Browser mic allow karein ya neeche type karke entry karein."
@@ -264,23 +272,13 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
     }
   }
 
-  async function startVoiceCapture() {
-    cleanupCapture();
-    setError(null);
-    setMicPermissionError(null);
-    cancelledRef.current = false;
-    stoppingRef.current = false;
-    hasSpokenRef.current = false;
-    setSpeechHeard(false);
-    speechTextRef.current = "";
-
-    // Online: prefer direct getUserMedia WAV capture + Gemini audio parsing (reliable in iframes & mobile WebViews)
+  async function startWavCaptureOnly(): Promise<boolean> {
     if (isOnline && typeof navigator.mediaDevices?.getUserMedia === "function") {
       try {
         const handle = await startWavVoiceRecorder({
-          noSpeechTimeoutMs: 10000,
-          trailingSilenceMs: 1500,
-          maxDurationMs: 15000,
+          noSpeechTimeoutMs: 3000,
+          trailingSilenceMs: 750,
+          maxDurationMs: 12000,
           onSpeechDetected: () => {
             hasSpokenRef.current = true;
             setSpeechHeard(true);
@@ -295,27 +293,56 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
         });
         if (cancelledRef.current) {
           handle.cancel();
-          return;
+          return false;
         }
         wavRecorderRef.current = handle;
         setIsListening(true);
         setMicPermissionError(null);
-        return;
+        return true;
       } catch {
-        // Fall through to SpeechRecognition fallback or permission notice
+        // ignore
       }
     }
-
-    if (startSpeechRecognitionFallback()) {
-      return;
-    }
-
     setIsListening(false);
     setMicPermissionError(
       !isOnline
         ? "Offline mode mein mic speech unavailable hai. Neeche command type karein."
         : "Microphone access blocked hai. Browser settings mein mic allow karein, ya neeche type/audio upload karein."
     );
+    return false;
+  }
+
+  async function startVoiceCapture() {
+    cleanupCapture();
+    setError(null);
+    setMicPermissionError(null);
+    cancelledRef.current = false;
+    stoppingRef.current = false;
+    hasSpokenRef.current = false;
+    setSpeechHeard(false);
+    speechTextRef.current = "";
+
+    const inIframe = (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+    // Top-level browser (e.g. Vercel / Android Chrome): prefer instant browser SpeechRecognition when available
+    if (!inIframe && startSpeechRecognitionFallback()) {
+      return;
+    }
+
+    // Fast 8kHz WAV capture + single-call Gemini audio parsing
+    if (await startWavCaptureOnly()) {
+      return;
+    }
+
+    if (inIframe && startSpeechRecognitionFallback()) {
+      return;
+    }
   }
 
   function handleMicButtonTap() {
@@ -382,7 +409,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       wavRecorderRef.current = null;
       try {
         const { blob, durationSec, peakLevel, speechDetected } = await handle.stop();
-        if (durationSec < 0.3 || blob.size < 3000 || (!speechDetected && peakLevel < 0.002)) {
+        if (durationSec < 0.25 || blob.size < 1200 || (!speechDetected && peakLevel < 0.0015)) {
           stoppingRef.current = false;
           setError("Awaz record nahi hui — mic par tap karke saaf bolein ya neeche type karein.");
           return;
@@ -430,6 +457,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       const res = await fetch("/api/voice/parse", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(22000),
         body: JSON.stringify({
           audioBase64: base64,
           mimeType: cleanMime,
@@ -451,8 +479,11 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
     } catch (err: unknown) {
       setStage("capture");
       stoppingRef.current = false;
+      const isTimeout = err instanceof Error && err.name === "TimeoutError";
       setError(
-        err instanceof Error
+        isTimeout
+          ? "Voice processing timeout ho gaya — kripya dobara chhota command bolein ya neeche type karein."
+          : err instanceof Error
           ? err.message
           : "Could not process voice recording. Please try speaking again or type below."
       );
@@ -473,8 +504,13 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
     setStage("processing");
 
     try {
-      if (!isOnline) {
-        const localParsed = parseVoiceCommandLocally(clean, customers);
+      const localParsed = parseVoiceCommandLocally(clean, customers);
+      if (
+        !isOnline ||
+        (localParsed.matchStatus === "EXACT" &&
+          localParsed.matchedCustomerIds.length === 1 &&
+          localParsed.amount > 0)
+      ) {
         handleParsedResult(localParsed);
         return;
       }
@@ -482,6 +518,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       const res = await fetch("/api/voice/parse", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(15000),
         body: JSON.stringify({
           transcript: clean,
           language,
@@ -506,10 +543,13 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
   }
 
   function handleParsedResult(result: VoiceParseResult) {
-    if (!result.transcript.trim() && !result.customerName.trim() && result.amount <= 0) {
+    if (
+      (!result.transcript.trim() && !result.customerName.trim() && result.amount <= 0) ||
+      (result.amount <= 0 && result.matchedCustomerIds.length === 0)
+    ) {
       setStage("capture");
       stoppingRef.current = false;
-      setError("Awaz samajh nahi aayi — kripya dobara saaf bolein ya neeche type karein.");
+      setError("Saaf entry sunai nahi di — mic ke paas bolein ya neeche type karein.");
       return;
     }
 
@@ -524,6 +564,18 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
     const matched = result.matchedCustomerIds
       .map((id) => customers.find((c) => c.id === id))
       .filter((c): c is Customer => Boolean(c));
+
+    if (matched.length === 1 && result.amount > 0) {
+      onConfirmTransaction({
+        customer: matched[0],
+        isNewCustomer: false,
+        type: result.type,
+        amount: result.amount,
+        narration: result.narration?.trim() || "Voice entry",
+        source: "VOICE",
+      });
+      return;
+    }
 
     if (matched.length === 1) {
       setSelectedCustomer(matched[0]);
@@ -564,6 +616,20 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       mobile: cleanMobile,
       createdAt: new Date().toISOString(),
     };
+
+    const amt = Number(editAmount);
+    if (amt > 0) {
+      onConfirmTransaction({
+        customer: newCustomer,
+        isNewCustomer: true,
+        type: editType,
+        amount: amt,
+        narration: editNarration.trim() || "Voice entry",
+        source: "VOICE",
+      });
+      return;
+    }
+
     setSelectedCustomer(newCustomer);
     setIsNewCustomerFlow(true);
     setCountdown(5);
@@ -611,7 +677,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <motion.div
         variants={ARC_MODAL_VARIANTS}
@@ -700,7 +766,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
               </p>
               <p className="mt-1 text-xs text-[#4A554E]">
                 {isListening && !speechHeard
-                  ? "10 second tak na bolne par mic apne aap band ho jayega"
+                  ? "3 second tak na bolne par mic apne aap band ho jayega"
                   : t(language, "speakCommandHint")}
               </p>
 

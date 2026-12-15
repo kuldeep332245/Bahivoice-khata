@@ -78,7 +78,7 @@ export const DailySummaryModal: React.FC<DailySummaryModalProps> = ({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <motion.div
         variants={ARC_MODAL_VARIANTS}

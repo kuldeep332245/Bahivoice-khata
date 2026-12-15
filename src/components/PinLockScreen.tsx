@@ -73,7 +73,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         variants={ARC_MODAL_VARIANTS}
         initial="hidden"
         animate="visible"
-        className="w-full max-w-sm bg-white/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-xl shadow-[#173B2D]/15 text-center"
+        className="w-full max-w-sm bg-white/[0.98] border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-xl shadow-[#173B2D]/15 text-center"
       >
         <div className="bg-[#173B2D] px-6 py-5 text-white">
           <motion.div

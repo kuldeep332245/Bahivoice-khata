@@ -210,7 +210,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           variants={ARC_MODAL_VARIANTS}
           initial="hidden"
           animate="visible"
-          className="bg-white/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-xl shadow-[#173B2D]/15"
+          className="bg-white/[0.98] border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-xl shadow-[#173B2D]/15"
         >
           <div className="bg-[#173B2D] px-6 py-4 text-white">
             <h2 className="text-lg font-bold tracking-tight">

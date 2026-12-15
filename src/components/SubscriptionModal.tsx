@@ -22,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { motion } from "motion/react";
-import ownerQrAsset from "../assets/owner-qr.jpeg";
+import ownerQrAsset from "../assets/owner-qr.webp";
 import {
   ShopLedgerState,
   ShopProfile,
@@ -293,13 +293,18 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     [isOnline, onPlanUpdated, shop.mobile]
   );
 
-  // Load config once
+  // Load config once & preload Razorpay checkout script if enabled
   useEffect(() => {
     let active = true;
     fetch("/api/subscription/config")
       .then(async (r) => (r.ok ? ((await r.json()) as SubscriptionConfig) : null))
       .then((cfg) => {
-        if (cfg && active) setConfig(cfg);
+        if (cfg && active) {
+          setConfig(cfg);
+          if (cfg.razorpayEnabled) {
+            loadRazorpayCheckoutScript();
+          }
+        }
       })
       .catch(() => {
         // default fallback plans remain active
@@ -326,7 +331,17 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             mobile: shop.mobile,
             planId: selectedPlan.id,
             amountInr: selectedPlan.amountInr,
-            shopProfile: shop,
+            shopProfile: {
+              id: shop.id,
+              mobile: shop.mobile,
+              shopName: shop.shopName,
+              shopkeeperName: shop.shopkeeperName,
+              shopAddress: shop.shopAddress,
+              language: shop.language,
+              totalEntriesCreated: shop.totalEntriesCreated,
+              subscription: shop.subscription,
+              createdAt: shop.createdAt,
+            },
           }),
         });
         if (orderRes.ok && active) {
@@ -348,7 +363,8 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     return () => {
       active = false;
     };
-  }, [isOnline, isPlanActive, selectedPlan.id, selectedPlan.amountInr, shop]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOnline, isPlanActive, selectedPlan.id, selectedPlan.amountInr, shop.mobile]);
 
   // Auto-verify automatically when returning from UPI app or awaiting webhook/owner approval
   useEffect(() => {
@@ -373,7 +389,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     };
   }, [awaitingAutoVerify, checkSubscriptionStatus, isPendingVerification]);
 
-  async function handleRazorpayPay(preferredApp?: "gpay" | "phonepe" | "paytm" | "upi") {
+  async function handleRazorpayPay(preferredApp?: "qr" | "gpay" | "phonepe" | "paytm" | "upi") {
     if (!order?.orderId || !order?.keyId) {
       setNotice({
         type: "info",
@@ -406,21 +422,9 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
         contact: `+91${shop.mobile}`,
       },
       notes: {
-        preferredApp: preferredApp || "upi",
+        preferredApp: preferredApp || "qr",
         shopMobile: shop.mobile,
         planId: selectedPlan.id,
-      },
-      config: {
-        display: {
-          blocks: {
-            upi: {
-              name: "Pay via GPay / PhonePe / Paytm",
-              instruments: [{ method: "upi" }],
-            },
-          },
-          sequence: ["block.upi"],
-          preferences: { show_default_blocks: true },
-        },
       },
       theme: {
         color: "#173B2D",
@@ -657,7 +661,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="fixed inset-0 z-[70] bg-slate-950/60 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[70] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <motion.div
         variants={ARC_MODAL_VARIANTS}
@@ -940,13 +944,56 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               </div>
             )}
 
-            {/* 2. Scan & Pay Owner QR */}
+            {/* 2A. Instant Auto-Verify via Razorpay (UPI QR + GPay + PhonePe + Paytm) */}
+            {config?.razorpayEnabled && (
+              <div className="rounded-2xl border-2 border-[#173B2D] bg-[#E8EFE9] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#173B2D] flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-[#D94E1F]" />
+                    <span>2. Instant Auto-Verify Payment (1 Second Mein Unlock)</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#173B2D] text-white text-[9px] font-bold uppercase">
+                    Recommended
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#2C4A3E]">
+                  Is button par click karne par Razorpay khulega jismein{" "}
+                  <span className="font-bold">UPI QR Code, GPay, PhonePe, Paytm, Card</span> sab milega. Payment hote hi pack aur receipt{" "}
+                  <span className="font-bold">automatically</span> chalu ho jayenge.
+                </p>
+                <motion.button
+                  type="button"
+                  whileHover={ANTICIPATION_HOVER}
+                  whileTap={SQUASH_TAP}
+                  disabled={verifyingRzp || loadingOrder || !order?.orderId}
+                  onClick={() => handleRazorpayPay("qr")}
+                  className="w-full h-11 rounded-xl bg-[#D94E1F] hover:bg-[#B83E14] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                >
+                  {verifyingRzp || loadingOrder ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <QrCode className="w-4 h-4" />
+                  )}
+                  <span>
+                    {verifyingRzp
+                      ? "Verifying Payment..."
+                      : loadingOrder
+                      ? "Preparing Razorpay..."
+                      : `Pay ₹${selectedPlan.amountInr} (UPI QR / GPay / PhonePe)`}
+                  </span>
+                </motion.button>
+              </div>
+            )}
+
+            {/* 2B. Scan & Pay Owner QR + Direct Bank Transfer */}
             <div className="rounded-2xl border border-[#DCE2D9] bg-white p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-[#1E2E27] flex items-center gap-1.5">
                   <QrCode className="w-4 h-4 text-[#173B2D]" />
                   <span>
-                    2. Scan &amp; Pay ₹{selectedPlan.amountInr} ({selectedPlan.label})
+                    {config?.razorpayEnabled
+                      ? `Ya Direct Owner QR / Bank Transfer ₹${selectedPlan.amountInr}`
+                      : `2. Scan & Pay ₹${selectedPlan.amountInr} (${selectedPlan.label})`}
                   </span>
                 </span>
                 {order?.txRef && (
@@ -956,30 +1003,28 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                 )}
               </div>
 
-              {loadingOrder ? (
-                <div className="py-6 flex flex-col items-center justify-center gap-2 text-xs text-[#68736C]">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#173B2D]" />
-                  <span>QR aur order taiyar ho raha hai...</span>
+              <div className="flex flex-col items-center gap-2 py-1">
+                <div className="p-2 rounded-2xl border border-[#DCE2D9] bg-[#18181B] shadow-xs">
+                  <img
+                    src={qrImageSrc}
+                    alt="Owner Google Pay QR Code"
+                    onError={(e) => {
+                      if (e.currentTarget.src !== ownerQrAsset) {
+                        e.currentTarget.src = ownerQrAsset;
+                      }
+                    }}
+                    className="w-52 h-52 object-contain rounded-xl"
+                  />
                 </div>
-              ) : (
-                <div className="flex flex-col items-center gap-2 py-1">
-                  <div className="p-2 rounded-2xl border border-[#DCE2D9] bg-[#18181B] shadow-xs">
-                    <img
-                      src={qrImageSrc}
-                      alt="Owner Google Pay QR Code"
-                      className="w-52 h-52 object-contain rounded-xl"
-                    />
-                  </div>
-                  <div className="text-center">
-                    <p className="text-xs font-bold text-[#173B2D]">
-                      GPay / PhonePe / Paytm se ₹{selectedPlan.amountInr} Scan &amp; Pay karein
-                    </p>
-                    <p className="text-[11px] text-[#68736C]">
-                      Selected Pack: {selectedPlan.title}
-                    </p>
-                  </div>
+                <div className="text-center">
+                  <p className="text-xs font-bold text-[#173B2D]">
+                    GPay / PhonePe / Paytm se ₹{selectedPlan.amountInr} Scan &amp; Pay karein
+                  </p>
+                  <p className="text-[11px] text-[#68736C]">
+                    Selected Pack: {selectedPlan.title}
+                  </p>
                 </div>
-              )}
+              </div>
 
               {/* Bank Account Transfer Details */}
               <div className="rounded-xl border border-[#DCE2D9] bg-[#F7FAF7] p-3 space-y-2">

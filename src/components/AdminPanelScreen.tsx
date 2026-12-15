@@ -602,7 +602,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
             variants={ARC_MODAL_VARIANTS}
             initial="hidden"
             animate="visible"
-            className="bg-[#FCFBF7]/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-xl shadow-[#173B2D]/15"
+            className="bg-[#FCFBF7]/96 border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-xl shadow-[#173B2D]/15"
           >
             <div className="bg-[#173B2D] px-6 py-5 text-white flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -759,7 +759,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
       className="relative z-10 min-h-screen pb-14"
     >
       {/* Rich Forest Emerald Sticky Header */}
-      <header className="sticky top-0 z-30 bg-[#173B2D]/96 backdrop-blur-md border-b border-[#0E281E] text-white shadow-md">
+      <header className="sticky top-0 z-30 bg-[#173B2D] border-b border-[#0E281E] text-white shadow-md">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <motion.button
@@ -816,7 +816,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         {/* Top KPI Overview */}
         {stats && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-white/95 backdrop-blur-md border border-[#B9C9BC] border-l-4 border-l-[#173B2D] rounded-2xl p-4 shadow-md shadow-[#173B2D]/8">
+            <div className="bg-white/[0.98] border border-[#B9C9BC] border-l-4 border-l-[#173B2D] rounded-2xl p-4 shadow-md shadow-[#173B2D]/8">
               <p className="text-[11px] font-semibold text-[#4A554E] flex items-center gap-1.5">
                 <Store className="w-3.5 h-3.5 text-[#173B2D]" />
                 <span>Total Shops</span>
@@ -825,7 +825,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                 {stats.totalShops}
               </p>
             </div>
-            <div className="bg-white/95 backdrop-blur-md border border-[#B9C9BC] border-l-4 border-l-emerald-600 rounded-2xl p-4 shadow-md shadow-[#173B2D]/8">
+            <div className="bg-white/[0.98] border border-[#B9C9BC] border-l-4 border-l-emerald-600 rounded-2xl p-4 shadow-md shadow-[#173B2D]/8">
               <p className="text-[11px] font-semibold text-[#4A554E] flex items-center gap-1.5">
                 <Crown className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Active Paid Plans</span>
@@ -834,7 +834,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                 {stats.activePlans}
               </p>
             </div>
-            <div className="bg-white/95 backdrop-blur-md border border-[#B9C9BC] border-l-4 border-l-[#D94E1F] rounded-2xl p-4 shadow-md shadow-[#173B2D]/8">
+            <div className="bg-white/[0.98] border border-[#B9C9BC] border-l-4 border-l-[#D94E1F] rounded-2xl p-4 shadow-md shadow-[#173B2D]/8">
               <p className="text-[11px] font-semibold text-[#4A554E] flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#D94E1F]" />
                 <span>Pending UTR</span>
@@ -843,7 +843,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                 {stats.pendingUtrCount}
               </p>
             </div>
-            <div className="bg-white/95 backdrop-blur-md border border-[#B9C9BC] border-l-4 border-l-slate-700 rounded-2xl p-4 shadow-md shadow-[#173B2D]/8">
+            <div className="bg-white/[0.98] border border-[#B9C9BC] border-l-4 border-l-slate-700 rounded-2xl p-4 shadow-md shadow-[#173B2D]/8">
               <p className="text-[11px] font-semibold text-[#4A554E] flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-slate-700" />
                 <span>Total Entries</span>
@@ -857,7 +857,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Section 1: Admin-Only 1-Click GitHub Website Upload */}
-          <section className="lg:col-span-5 bg-white/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10">
+          <section className="lg:col-span-5 bg-white/[0.98] border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10">
             <div className="bg-[#173B2D] px-5 py-4 text-white flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
                 <FolderGit2 className="w-5 h-5 text-white" />
@@ -1238,7 +1238,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
           </section>
 
           {/* Section 2: Registered Shops & Plan Verifications */}
-          <section className="lg:col-span-7 bg-white/96 backdrop-blur-md border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10">
+          <section className="lg:col-span-7 bg-white/[0.98] border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-lg shadow-[#173B2D]/10">
             <div className="px-5 py-4 border-b border-[#DCE2D9] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F4F7F4]">
               <div>
                 <h2 className="text-sm font-bold text-[#173B2D]">

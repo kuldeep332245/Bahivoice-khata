@@ -7,7 +7,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import zlib from "zlib";
 import QRCode from "qrcode";
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -525,7 +525,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
 
   function getStaticOwnerQrUrl(): string | null {
     const publicAssetsDir = path.resolve(PROJECT_ROOT, "public", "assets");
-    const candidates = ["owner-qr.png", "owner-qr.jpg", "owner-qr.jpeg", "owner-qr.webp"];
+    const candidates = ["owner-qr.webp", "owner-qr.png", "owner-qr.jpg", "owner-qr.jpeg"];
     for (const name of candidates) {
       const full = path.join(publicAssetsDir, name);
       if (fs.existsSync(full)) {
@@ -1146,8 +1146,14 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       return;
     }
     const cleaned = refreshShopSubscription(purgeExpiredRecycleBin(shopData));
-    store.shops[mobile] = cleaned;
-    saveStore(store);
+    const changed =
+      cleaned.recycleBin.length !== shopData.recycleBin.length ||
+      cleaned.shop.subscription?.status !== shopData.shop.subscription?.status ||
+      cleaned.shop.totalEntriesCreated !== shopData.shop.totalEntriesCreated;
+    if (changed) {
+      store.shops[mobile] = cleaned;
+      saveStore(store);
+    }
     res.json({ ok: true, data: cleaned });
   });
 
@@ -1300,7 +1306,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     return /\b(429|500|502|503|504|UNAVAILABLE|RESOURCE_EXHAUSTED)\b/i.test(msg);
   }
 
-  async function runGeminiWithRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  async function runGeminiWithRetry<T>(fn: () => Promise<T>, attempts = 2): Promise<T> {
     let lastErr: unknown;
     for (let i = 0; i < attempts; i++) {
       try {
@@ -1310,13 +1316,13 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
         if (!isTransientGeminiError(err) || i === attempts - 1) {
           throw err;
         }
-        await new Promise((r) => setTimeout(r, 450 * (i + 1)));
+        await new Promise((r) => setTimeout(r, 250));
       }
     }
     throw lastErr;
   }
 
-  // Smart Voice Entry Parser via Gemini
+  // Smart Voice Entry Parser via Gemini (Single-pass ultra-fast)
   app.post("/api/voice/parse", async (req, res) => {
     try {
       if (!process.env.GEMINI_API_KEY) {
@@ -1347,7 +1353,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
         language?: string;
       };
 
-      let transcriptText = String(incomingTranscript || "").trim();
+      const transcriptText = String(incomingTranscript || "").trim();
       const cleanMimeType =
         String(mimeType || "audio/wav").split(";")[0].trim() || "audio/wav";
 
@@ -1356,125 +1362,103 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
         return;
       }
 
-      const ai = getGenAiClient();
-
-      let usedAudioFallbackDirectly = false;
-      if (!transcriptText && audioBase64) {
+      // Fast server-side silence guard for WAV recordings (returns in <1ms without hitting AI)
+      if (!transcriptText && audioBase64 && cleanMimeType === "audio/wav") {
         try {
-          const transcribeRes = await runGeminiWithRetry(() =>
-            ai.models.generateContent({
-              model: "gemini-3.5-transcribe",
-              contents: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: cleanMimeType,
-                      data: audioBase64,
-                    },
-                  },
-                  {
-                    text: `Listen carefully to this audio from an Indian shopkeeper (preferred language: ${language}). Transcribe ONLY the exact spoken words verbatim (Hindi, Hinglish, English, or regional Indian language). If there is only silence, static, or no clear spoken human words, output exact token: __SILENCE__`,
-                  },
-                ],
-              },
-            })
-          );
-
-          const rawText = (transcribeRes.text || "").trim();
+          const wavBuf = Buffer.from(audioBase64, "base64");
           if (
-            !rawText ||
-            rawText === "__SILENCE__" ||
-            /^\[?(silence|no speech|inaudible)\]?$/i.test(rawText)
+            wavBuf.length >= 44 &&
+            wavBuf.toString("ascii", 0, 4) === "RIFF" &&
+            wavBuf.toString("ascii", 8, 12) === "WAVE"
           ) {
-            res.json({
-              ok: true,
-              parsed: {
-                transcript: "",
-                customerName: "",
-                fatherName: "",
-                amount: 0,
-                type: "UDHAAR",
-                narration: "",
-                matchedCustomerIds: [],
-                matchStatus: "NEW_CUSTOMER",
-                confidence: "LOW",
-              },
-            });
-            return;
+            const bitsPerSample = wavBuf.readUInt16LE(34);
+            if (bitsPerSample === 16) {
+              let peakAbs = 0;
+              for (let off = 44; off + 1 < wavBuf.length; off += 2) {
+                const sample = Math.abs(wavBuf.readInt16LE(off));
+                if (sample > peakAbs) {
+                  peakAbs = sample;
+                  if (peakAbs >= 60) break;
+                }
+              }
+              if (peakAbs < 60) {
+                res.json({
+                  ok: true,
+                  parsed: {
+                    transcript: "",
+                    customerName: "",
+                    fatherName: "",
+                    amount: 0,
+                    type: "UDHAAR",
+                    narration: "",
+                    matchedCustomerIds: [],
+                    matchStatus: "NEW_CUSTOMER",
+                    confidence: "LOW",
+                  },
+                });
+                return;
+              }
+            }
           }
-          transcriptText = rawText;
-        } catch (transcribeErr) {
-          console.warn(
-            "gemini-3.5-transcribe unavailable, falling back to multimodal parse:",
-            formatGeminiError(transcribeErr)
-          );
-          usedAudioFallbackDirectly = true;
+        } catch {
+          // ignore malformed WAV header and let AI inspect
         }
       }
 
+      const ai = getGenAiClient();
+
       const customerDirectory = customers.map((c) => ({
         id: c.id,
-        uniqueId: c.uniqueId,
         name: c.name,
-        fatherName: c.fatherName,
-        currentBalance: c.balance,
+        father: c.fatherName,
       }));
 
-      const instructionPrompt = `You are an ultra-accurate Indian shopkeeper ledger (Udhaar / Khata) voice parser.
-Shopkeeper language preference: ${language}.
+      const instructionPrompt = `You are a strict Indian shopkeeper ledger (Udhaar / Khata) voice parser. Language: ${language}.
 ${
   transcriptText
-    ? `Spoken command text: "${transcriptText}"`
-    : "Listen carefully to the attached audio recording of the Indian shopkeeper's voice command and transcribe it verbatim into the 'transcript' field. CRITICAL: Never guess or invent names/numbers if the audio is silent, static, or unclear — if no clear speech is heard, set transcript='', customerName='', fatherName='', and amount=0."
+    ? `Command: "${transcriptText}"`
+    : "Listen ONLY to the clearest, closest foreground speaker giving a shop ledger command and transcribe into 'transcript'. Completely IGNORE faint background chatter, distant/side voices, TV/fan noise, or unclear murmur. If only faint/side noise or silence is heard with no clear foreground ledger command, set transcript='', customerName='', fatherName='', amount=0, confidence='LOW'. NEVER invent or guess names or numbers."
 }
-
-Existing customers in this shop:
-${JSON.stringify(customerDirectory, null, 2)}
-
+Customers:${JSON.stringify(customerDirectory)}
 Rules:
-1. Extract the customer name and father's name (if mentioned, e.g., "Ramesh Kumar Chunilal ke 200 rupaye udhar" -> customerName: "Ramesh Kumar", fatherName: "Chunilal"; or "pita Nandlal", "S/o Mohanlal"). If Devanagari or regional script is used, match existing Latin/Devanagari customer names accurately.
-2. Determine entry type:
-   - "UDHAAR" if credit given / customer owes money (words like: udhar, udhaar, baki, baaki, likh lo, likho, khate mein daalo, credit, lene hain, le gaya, उधार, बाकी).
-   - "JAMA" if payment received from customer (words like: jama, diya, diye, de gaya, payment, vasool, paid, received, bhar diya, जमा, दिए, प्राप्त).
-3. Extract numeric amount in INR (handle Hindi/English spoken numbers like "do sau" = 200, "paanch sau" = 500, "ek hazar" = 1000, "dhai sau" = 250, "dedh sau" = 150).
-4. Extract brief narration/items if mentioned (e.g., "aata chawal", "dawai", "cash").
-5. Match against Existing customers:
-   - If both Customer Name and Father's Name match a customer, put ONLY that customer's id in matchedCustomerIds and set matchStatus="EXACT".
-   - If Customer Name matches multiple customers (e.g., two Ramesh Kumars) and Father's Name was NOT spoken or doesn't narrow to one, include ALL matching customer IDs in matchedCustomerIds and set matchStatus="AMBIGUOUS".
-   - If Customer Name matches one customer closely (fuzzy phonetic match like "Ramesh" -> "Ramesh Kumar"), include that ID and set matchStatus="EXACT" (unless multiple match).
-   - If no existing customer matches, set matchedCustomerIds=[] and matchStatus="NEW_CUSTOMER".`;
+1. Extract customerName and optional fatherName (e.g. "<CustomerName> <OptionalFatherName> ke <Amount> <udhaar|jama>").
+2. type: "UDHAAR" (udhar/baki/likho/credit) or "JAMA" (jama/diya/paid/vasool/received).
+3. amount: numeric INR amount from speech/text (convert Hindi/regional number words like "do sau"=200, "paanch sau"=500, "ek hazar"=1000). Use 0 if no amount was spoken.
+4. narration: short items/note if spoken, else "".
+5. Match Customers: 1 exact/close match -> matchedCustomerIds=[id], matchStatus="EXACT"; multiple -> all matching ids, "AMBIGUOUS"; none -> [], "NEW_CUSTOMER".`;
 
-      const parts: Array<
-        { text: string } | { inlineData: { mimeType: string; data: string } }
+      const inputBlocks: Array<
+        | { type: "text"; text: string }
+        | { type: "audio"; mime_type: string; data: string }
       > = [];
 
-      if (usedAudioFallbackDirectly && audioBase64) {
-        parts.push({
-          inlineData: {
-            mimeType: cleanMimeType,
-            data: audioBase64,
-          },
+      if (!transcriptText && audioBase64) {
+        inputBlocks.push({
+          type: "audio",
+          mime_type: cleanMimeType,
+          data: audioBase64,
         });
       }
-      parts.push({ text: instructionPrompt });
+      inputBlocks.push({ type: "text", text: instructionPrompt });
 
-      const schemaConfig = {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
+      const responseFormat = {
+        type: "text" as const,
+        mime_type: "application/json" as const,
+        schema: {
+          type: "object",
           properties: {
-            transcript: { type: Type.STRING },
-            customerName: { type: Type.STRING },
-            fatherName: { type: Type.STRING },
-            amount: { type: Type.NUMBER },
-            type: { type: Type.STRING },
-            narration: { type: Type.STRING },
+            transcript: { type: "string" },
+            customerName: { type: "string" },
+            fatherName: { type: "string" },
+            amount: { type: "number" },
+            type: { type: "string" },
+            narration: { type: "string" },
             matchedCustomerIds: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
+              type: "array",
+              items: { type: "string" },
             },
-            matchStatus: { type: Type.STRING },
-            confidence: { type: Type.STRING },
+            matchStatus: { type: "string" },
+            confidence: { type: "string" },
           },
           required: [
             "transcript",
@@ -1490,25 +1474,26 @@ Rules:
         },
       };
 
-      let parseResponse;
+      let parseInteraction;
       try {
-        parseResponse = await runGeminiWithRetry(() =>
-          ai.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents: { parts },
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              ...schemaConfig,
-            },
+        parseInteraction = await runGeminiWithRetry(() =>
+          ai.interactions.create({
+            model: "gemini-3.5-flash-lite",
+            input: inputBlocks,
+            generation_config: { thinking_level: "minimal" },
+            store: false,
+            response_format: responseFormat,
           })
         );
       } catch (primaryErr) {
         if (isTransientGeminiError(primaryErr)) {
-          parseResponse = await runGeminiWithRetry(() =>
-            ai.models.generateContent({
-              model: "gemini-3.1-flash-lite",
-              contents: { parts },
-              config: schemaConfig,
+          parseInteraction = await runGeminiWithRetry(() =>
+            ai.interactions.create({
+              model: "gemini-4-hydrogen",
+              input: inputBlocks,
+              generation_config: { thinking_level: "low" },
+              store: false,
+              response_format: responseFormat,
             })
           );
         } else {
@@ -1516,7 +1501,7 @@ Rules:
         }
       }
 
-      const rawJson = (parseResponse.text || "{}").trim();
+      const rawJson = (parseInteraction.output_text || "{}").trim();
       const parsed = JSON.parse(rawJson);
 
       res.json({
@@ -1742,8 +1727,13 @@ Rules:
       return;
     }
     const refreshed = refreshShopSubscription(existing);
-    store.shops[mobile] = refreshed;
-    saveStore(store);
+    if (
+      refreshed.shop.subscription?.status !== existing.shop.subscription?.status ||
+      refreshed.shop.totalEntriesCreated !== existing.shop.totalEntriesCreated
+    ) {
+      store.shops[mobile] = refreshed;
+      saveStore(store);
+    }
 
     const totalEntriesCreated = refreshed.shop.totalEntriesCreated ?? 0;
     const subscriptionActive = isSubscriptionActive(refreshed.shop.subscription);

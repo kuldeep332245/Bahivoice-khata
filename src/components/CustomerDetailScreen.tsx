@@ -174,7 +174,7 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
       className="relative z-10 min-h-screen pb-28"
     >
       {/* Sticky Top Header */}
-      <header className="sticky top-0 z-30 bg-[#173B2D]/96 backdrop-blur-md border-b border-[#0E281E] text-white shadow-md">
+      <header className="sticky top-0 z-30 bg-[#173B2D] border-b border-[#0E281E] text-white shadow-md">
         <div className="max-w-4xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3">
           <motion.button
             type="button"
@@ -221,7 +221,7 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="rounded-xl bg-white/96 backdrop-blur-sm border border-[#B9C9BC] text-[#1E2E27] px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3 shadow-md"
+              className="rounded-xl bg-white/[0.98] border border-[#B9C9BC] text-[#1E2E27] px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3 shadow-md"
             >
               <span>{shareToast}</span>
               <a
@@ -241,7 +241,7 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
           variants={ARC_MODAL_VARIANTS}
           initial="hidden"
           animate="visible"
-          className="bg-white/96 backdrop-blur-md border border-[#B9C9BC] border-l-4 border-l-[#173B2D] rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg shadow-[#173B2D]/10"
+          className="bg-white/[0.98] border border-[#B9C9BC] border-l-4 border-l-[#173B2D] rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg shadow-[#173B2D]/10"
         >
           <div>
             <h1 className="text-xl font-bold text-[#1E2E27]">{customer.name}</h1>
@@ -286,7 +286,7 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
         </motion.section>
 
         {/* Chronological Transaction List */}
-        <section className="bg-[#FCFBF7]/95 backdrop-blur-md border border-[#DCE2D9] rounded-2xl overflow-hidden shadow-xs">
+        <section className="bg-[#FCFBF7]/95 border border-[#DCE2D9] rounded-2xl overflow-hidden shadow-xs">
           <div className="px-5 py-3.5 border-b border-[#E6EBE2] flex items-center justify-between">
             <h2 className="text-sm font-bold text-[#1E2E27]">
               Chronological Ledger History ({rowsWithRunning.length})
@@ -401,7 +401,7 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
       </main>
 
       {/* Bottom 3 Primary Action Buttons */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 bg-[#173B2D]/96 backdrop-blur-lg border-t border-[#285A45] pb-safe shadow-[0_-4px_20px_rgba(12,34,25,0.22)]">
+      <nav className="fixed bottom-0 left-0 right-0 z-30 bg-[#173B2D] border-t border-[#285A45] pb-safe shadow-[0_-4px_20px_rgba(12,34,25,0.22)]">
         <div className="max-w-4xl mx-auto px-3 sm:px-6 h-16 grid grid-cols-3 gap-2 items-center">
           <motion.button
             type="button"
@@ -472,7 +472,7 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
             animate="visible"
             exit="exit"
             onClick={() => setPreviewPhoto(null)}
-            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
           >
             <motion.button
               type="button"

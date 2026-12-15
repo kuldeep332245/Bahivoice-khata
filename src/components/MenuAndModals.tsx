@@ -102,7 +102,7 @@ export const HamburgerMenuDrawer: React.FC<HamburgerMenuProps> = ({
         animate="visible"
         exit="exit"
         onClick={onClose}
-        className="fixed inset-0 bg-slate-950/55 backdrop-blur-md"
+        className="fixed inset-0 bg-slate-950/55"
       />
       <motion.aside
         initial={{ x: -340, opacity: 0.5 }}
@@ -417,7 +417,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <motion.div
         variants={ARC_MODAL_VARIANTS}
@@ -809,7 +809,7 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <motion.div
         variants={ARC_MODAL_VARIANTS}
@@ -953,7 +953,7 @@ export const SecurityBackupModal: React.FC<SecurityBackupModalProps> = ({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <motion.div
         variants={ARC_MODAL_VARIANTS}
@@ -1145,7 +1145,7 @@ export const EditShopProfileModal: React.FC<EditShopProfileModalProps> = ({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <motion.div
         variants={ARC_MODAL_VARIANTS}
@@ -1453,7 +1453,7 @@ export const PersonalMessageModal: React.FC<PersonalMessageModalProps> = ({
       initial="hidden"
       animate="visible"
       exit="exit"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <motion.div
         variants={ARC_MODAL_VARIANTS}
