@@ -3,7 +3,11 @@ import { Phone, User, Users, X } from "lucide-react";
 import { motion } from "motion/react";
 import { Customer, LanguageCode } from "../types/ledger";
 import { t } from "../utils/i18n";
-import { generateNextCustomerUniqueId, normalizeMobile } from "../utils/ledgerHelpers";
+import {
+  findDuplicateCustomer,
+  generateNextCustomerUniqueId,
+  normalizeMobile,
+} from "../utils/ledgerHelpers";
 import {
   ANTICIPATION_HOVER,
   ARC_MODAL_VARIANTS,
@@ -52,6 +56,19 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
     }
     if (cleanMobile.length !== 10) {
       setError("Please enter a valid 10-digit mobile number for WhatsApp receipts.");
+      return;
+    }
+
+    const dup = findDuplicateCustomer(
+      existingCustomers,
+      cleanName,
+      cleanFather,
+      cleanMobile
+    );
+    if (dup) {
+      setError(
+        `Yeh customer pehle se add hai: ${dup.name} (S/o ${dup.fatherName} · ${dup.uniqueId}). Duplicate customer add nahi ho sakta.`
+      );
       return;
     }
 

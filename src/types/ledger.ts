@@ -110,11 +110,13 @@ export interface VoiceParseResult {
   transcript: string;
   customerName: string;
   fatherName: string;
+  customerUniqueId?: string;
   amount: number;
   type: EntryType;
   narration: string;
   matchedCustomerIds: string[];
   matchStatus: "EXACT" | "AMBIGUOUS" | "NEW_CUSTOMER";
+  matchedBy?: "ID" | "NAME_FATHER" | "NAME_ONLY" | "NONE";
   confidence: "HIGH" | "MEDIUM" | "LOW";
   parsedOffline?: boolean;
 }

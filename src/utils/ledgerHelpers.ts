@@ -224,12 +224,251 @@ export async function compressImageFile(file: File, maxDim = 900): Promise<strin
   });
 }
 
-// Local offline fallback parser when internet drops so voice/text commands still work
+export function normalizeDigitsFromIndic(text: string): string {
+  const indic = "०१२३४५६७८९";
+  return text.replace(/[०-९]/g, (ch) => String(indic.indexOf(ch)));
+}
+
+export function normalizeNameTokens(value: string): string[] {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[.,/#!$%^&*;:{}=\-_`~()'"?।|]/g, " ")
+    .replace(/\b(mr|shri|sri|smt|s\/o|son of|pita|father|ji)\b/gi, " ")
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+export function phoneticCompact(value: string): string {
+  const tokens = normalizeNameTokens(value);
+  return tokens
+    .join("")
+    .replace(/sh/g, "s")
+    .replace(/ph/g, "f")
+    .replace(/ee/g, "i")
+    .replace(/oo/g, "u")
+    .replace(/w/g, "v")
+    .replace(/(.)\1+/g, "$1");
+}
+
+function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+export function singleNameMatches(spoken: string, target: string): boolean {
+  const a = phoneticCompact(spoken);
+  const b = phoneticCompact(target);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  // Allow tiny 1-char STT slip only when strings are >= 4 chars and share starting letter
+  if (a[0] === b[0] && Math.min(a.length, b.length) >= 4) {
+    const maxDist = Math.min(a.length, b.length) >= 8 ? 2 : 1;
+    if (editDistance(a, b) <= maxDist) return true;
+  }
+  // Token-by-token check (handles minor typo on one token like "kian kumar" -> "kisan kumar")
+  const tA = normalizeNameTokens(spoken).map((t) => phoneticCompact(t));
+  const tB = normalizeNameTokens(target).map((t) => phoneticCompact(t));
+  if (tA.length !== tB.length || tA.length === 0) return false;
+  return tA.every((tokA, idx) => {
+    const tokB = tB[idx];
+    if (tokA === tokB) return true;
+    return (
+      tokA[0] === tokB[0] &&
+      Math.min(tokA.length, tokB.length) >= 4 &&
+      editDistance(tokA, tokB) <= 1
+    );
+  });
+}
+
+export function findDuplicateCustomer(
+  customers: Customer[],
+  name: string,
+  fatherName: string,
+  mobile?: string
+): Customer | null {
+  const targetName = phoneticCompact(name);
+  const targetFather = phoneticCompact(fatherName);
+  const cleanMobile = mobile ? normalizeMobile(mobile) : "";
+  if (!targetName) return null;
+
+  for (const c of customers) {
+    const cName = phoneticCompact(c.name);
+    const cFather = phoneticCompact(c.fatherName);
+    const cMobile = normalizeMobile(c.mobile);
+
+    const sameName = cName === targetName;
+    const sameFather = Boolean(targetFather && cFather && cFather === targetFather);
+
+    if (sameName && sameFather) {
+      return c;
+    }
+    if (sameName && cleanMobile.length === 10 && cMobile === cleanMobile) {
+      return c;
+    }
+  }
+  return null;
+}
+
+export function extractSpokenCustomerId(
+  rawText: string,
+  customers: Customer[]
+): { customer: Customer; strippedText: string } | null {
+  const normalized = normalizeDigitsFromIndic(rawText);
+  const byNumericSuffix = new Map<string, Customer>();
+  const byFullId = new Map<string, Customer>();
+
+  for (const c of customers) {
+    const fullKey = c.uniqueId.trim().toUpperCase();
+    byFullId.set(fullKey, c);
+    const numMatch = fullKey.match(/(\d+)$/);
+    if (numMatch) {
+      byNumericSuffix.set(numMatch[1], c);
+    }
+  }
+
+  // 1. Explicit CUST-1003 or CUST 1003
+  const custPrefixed = normalized.match(/\bcust[\s\-_#]*(\d{3,6})\b/i);
+  if (custPrefixed) {
+    const c = byFullId.get(`CUST-${custPrefixed[1]}`) || byNumericSuffix.get(custPrefixed[1]);
+    if (c) {
+      return {
+        customer: c,
+        strippedText: normalized.replace(custPrefixed[0], " ").replace(/\s+/g, " ").trim(),
+      };
+    }
+  }
+
+  // 2. Explicit keyword before ID: "id 1003", "customer 1003", "khata 1003", "#1003"
+  const keywordId = normalized.match(
+    /(?:\b(?:id|customer|khata|account|no|number)\b[\s:#\-]*|#)(\d{3,6})\b/i
+  );
+  if (keywordId) {
+    const c = byNumericSuffix.get(keywordId[1]);
+    if (c) {
+      return {
+        customer: c,
+        strippedText: normalized.replace(keywordId[0], " ").replace(/\s+/g, " ").trim(),
+      };
+    }
+  }
+
+  // 3. Bare ID followed by postposition + another amount: "1003 ke 400 jama" or "1003 mein 400 udhar"
+  const bareLeadId = normalized.match(
+    /^\s*(\d{3,6})\s+(?:ke|ki|ka|ko|ne|me|mein|par|pr|के|की|का|को|में)\b/i
+  );
+  if (bareLeadId) {
+    const c = byNumericSuffix.get(bareLeadId[1]);
+    if (c) {
+      return {
+        customer: c,
+        strippedText: normalized.replace(bareLeadId[1], " ").replace(/\s+/g, " ").trim(),
+      };
+    }
+  }
+
+  // 4. Bare ID anywhere when there are >= 2 distinct numbers and one matches an existing customer ID
+  const allNums = Array.from(normalized.matchAll(/\b(\d{3,6})\b/g));
+  if (allNums.length >= 2) {
+    for (const m of allNums) {
+      const c = byNumericSuffix.get(m[1]);
+      if (c) {
+        return {
+          customer: c,
+          strippedText:
+            normalized.slice(0, m.index) +
+            " " +
+            normalized.slice((m.index || 0) + m[0].length),
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function matchCustomersByNameAndFather(
+  customers: Customer[],
+  spokenName: string,
+  spokenFather: string
+): {
+  matchedIds: string[];
+  matchStatus: VoiceParseResult["matchStatus"];
+  matchedBy: NonNullable<VoiceParseResult["matchedBy"]>;
+} {
+  const cleanName = spokenName.trim();
+  const cleanFather = spokenFather.trim();
+  const hasSpokenFather = cleanFather.length > 0 && cleanFather !== "—";
+
+  if (!cleanName) {
+    return { matchedIds: [], matchStatus: "NEW_CUSTOMER", matchedBy: "NONE" };
+  }
+
+  if (hasSpokenFather) {
+    // STRICT RULE: Both customerName AND fatherName MUST match
+    const bothMatched = customers.filter(
+      (c) =>
+        singleNameMatches(cleanName, c.name) &&
+        singleNameMatches(cleanFather, c.fatherName)
+    );
+    if (bothMatched.length === 1) {
+      return {
+        matchedIds: [bothMatched[0].id],
+        matchStatus: "EXACT",
+        matchedBy: "NAME_FATHER",
+      };
+    }
+    if (bothMatched.length > 1) {
+      return {
+        matchedIds: bothMatched.map((c) => c.id),
+        matchStatus: "AMBIGUOUS",
+        matchedBy: "NAME_FATHER",
+      };
+    }
+    // Never match wrong father!
+    return { matchedIds: [], matchStatus: "NEW_CUSTOMER", matchedBy: "NONE" };
+  }
+
+  // Father name was NOT spoken -> match by name only for confirmation/disambiguation (never blind auto-save)
+  const nameMatched = customers.filter((c) => singleNameMatches(cleanName, c.name));
+  if (nameMatched.length === 1) {
+    return {
+      matchedIds: [nameMatched[0].id],
+      matchStatus: "EXACT",
+      matchedBy: "NAME_ONLY",
+    };
+  }
+  if (nameMatched.length > 1) {
+    return {
+      matchedIds: nameMatched.map((c) => c.id),
+      matchStatus: "AMBIGUOUS",
+      matchedBy: "NAME_ONLY",
+    };
+  }
+  return { matchedIds: [], matchStatus: "NEW_CUSTOMER", matchedBy: "NONE" };
+}
+
+// Local offline/fast deterministic parser with strict ID & Name+Father enforcement
 export function parseVoiceCommandLocally(
   rawText: string,
   customers: Customer[]
 ): VoiceParseResult {
-  const transcript = rawText.trim();
+  const transcript = normalizeDigitsFromIndic(rawText.trim());
   const lower = transcript.toLowerCase();
 
   const isJama =
@@ -238,14 +477,36 @@ export function parseVoiceCommandLocally(
     );
   const type = isJama ? "JAMA" : "UDHAAR";
 
+  // 1. Check Customer ID first (e.g. "1003 ke 400 jama", "CUST-1003 400 udhar")
+  const idMatch = extractSpokenCustomerId(transcript, customers);
+  if (idMatch) {
+    const restText = idMatch.strippedText;
+    const amtMatch = restText.match(/(\d+(?:\.\d+)?)/);
+    const amount = amtMatch ? Number(amtMatch[1]) : 0;
+    return {
+      transcript,
+      customerName: idMatch.customer.name,
+      fatherName: idMatch.customer.fatherName,
+      customerUniqueId: idMatch.customer.uniqueId,
+      amount,
+      type,
+      narration: "",
+      matchedCustomerIds: [idMatch.customer.id],
+      matchStatus: "EXACT",
+      matchedBy: "ID",
+      confidence: amount > 0 ? "HIGH" : "MEDIUM",
+      parsedOffline: true,
+    };
+  }
+
   const numMatch = transcript.match(/(\d+(?:\.\d+)?)/);
   const amount = numMatch ? Number(numMatch[1]) : 0;
 
-  // Strip keywords & numbers to extract candidate name tokens
+  // Strip keywords & numbers to isolate spoken name + optional father name
   const cleanedNamePart = transcript
     .replace(/\d+(?:\.\d+)?/g, " ")
     .replace(
-      /\b(ke|ki|ka|ko|ne|se|rupaye|rupee|rupees|rs|inr|udhar|udhaar|jama|baki|baaki|diya|diye|paid|payment|pita|s\/o|son of|likho|likh|mein|के|की|का|रुपये|उधार|जमा|बाकी|पिता)\b/gi,
+      /\b(ke|ki|ka|ko|ne|se|me|mein|par|rupaye|rupee|rupees|rs|inr|udhar|udhaar|jama|baki|baaki|diya|diye|paid|payment|pita|s\/o|son of|likho|likh|के|की|का|को|में|रुपये|उधार|जमा|बाकी|पिता|लिखो)\b/gi,
       " "
     )
     .replace(/\s+/g, " ")
@@ -253,55 +514,92 @@ export function parseVoiceCommandLocally(
 
   const tokens = cleanedNamePart.split(" ").filter(Boolean);
 
-  // Match against customers
-  const scored = customers
-    .map((c) => {
-      const fullLower = `${c.name} ${c.fatherName}`.toLowerCase();
-      const nameLower = c.name.toLowerCase();
-      const fatherLower = c.fatherName.toLowerCase();
-      let score = 0;
+  // Try matching all valid (nameSlice, fatherSlice) splits strictly against existing customers
+  let bestStrictMatch: {
+    customer: Customer;
+    customerName: string;
+    fatherName: string;
+  }[] = [];
 
-      if (lower.includes(nameLower)) score += 3;
-      if (lower.includes(fatherLower)) score += 4;
-      for (const tok of tokens) {
-        if (tok.length >= 2 && nameLower.includes(tok.toLowerCase())) score += 1;
-        if (tok.length >= 2 && fatherLower.includes(tok.toLowerCase())) score += 2;
-        if (tok.length >= 2 && fullLower.includes(tok.toLowerCase())) score += 0.5;
+  if (tokens.length >= 2) {
+    for (let splitIdx = 1; splitIdx < tokens.length; splitIdx++) {
+      const candName = tokens.slice(0, splitIdx).join(" ");
+      const candFather = tokens.slice(splitIdx).join(" ");
+      const hits = customers.filter(
+        (c) =>
+          singleNameMatches(candName, c.name) &&
+          singleNameMatches(candFather, c.fatherName)
+      );
+      if (hits.length > 0) {
+        bestStrictMatch = hits.map((customer) => ({
+          customer,
+          customerName: customer.name,
+          fatherName: customer.fatherName,
+        }));
+        break;
       }
-      return { customer: c, score };
-    })
-    .filter((s) => s.score >= 2)
-    .sort((a, b) => b.score - a.score);
-
-  let matchedCustomerIds: string[] = [];
-  let matchStatus: VoiceParseResult["matchStatus"] = "NEW_CUSTOMER";
-
-  if (scored.length === 1) {
-    matchedCustomerIds = [scored[0].customer.id];
-    matchStatus = "EXACT";
-  } else if (scored.length > 1) {
-    const topScore = scored[0].score;
-    const secondScore = scored[1].score;
-    if (topScore - secondScore >= 2) {
-      matchedCustomerIds = [scored[0].customer.id];
-      matchStatus = "EXACT";
-    } else {
-      matchedCustomerIds = scored
-        .filter((s) => topScore - s.score < 2)
-        .map((s) => s.customer.id);
-      matchStatus = "AMBIGUOUS";
     }
   }
 
+  if (bestStrictMatch.length === 1) {
+    const hit = bestStrictMatch[0];
+    return {
+      transcript,
+      customerName: hit.customerName,
+      fatherName: hit.fatherName,
+      customerUniqueId: hit.customer.uniqueId,
+      amount,
+      type,
+      narration: "",
+      matchedCustomerIds: [hit.customer.id],
+      matchStatus: "EXACT",
+      matchedBy: "NAME_FATHER",
+      confidence: amount > 0 ? "HIGH" : "MEDIUM",
+      parsedOffline: true,
+    };
+  }
+
+  if (bestStrictMatch.length > 1) {
+    return {
+      transcript,
+      customerName: bestStrictMatch[0].customerName,
+      fatherName: bestStrictMatch[0].fatherName,
+      amount,
+      type,
+      narration: "",
+      matchedCustomerIds: bestStrictMatch.map((h) => h.customer.id),
+      matchStatus: "AMBIGUOUS",
+      matchedBy: "NAME_FATHER",
+      confidence: "MEDIUM",
+      parsedOffline: true,
+    };
+  }
+
+  // Check if entire token string matches a customer's full name ONLY (no father name spoken)
+  const nameOnlyHits = tokens.length
+    ? customers.filter((c) => singleNameMatches(tokens.join(" "), c.name))
+    : [];
+
+  if (nameOnlyHits.length > 0) {
+    return {
+      transcript,
+      customerName: nameOnlyHits[0].name,
+      fatherName: "",
+      amount,
+      type,
+      narration: "",
+      matchedCustomerIds: nameOnlyHits.map((c) => c.id),
+      matchStatus: nameOnlyHits.length === 1 ? "EXACT" : "AMBIGUOUS",
+      matchedBy: "NAME_ONLY",
+      confidence: "MEDIUM",
+      parsedOffline: true,
+    };
+  }
+
+  // Not matched (e.g., wrong father name like "Kisan Kumar Ram Lala" when DB has "Kisan Kumar Chunilal")
   let customerName = "";
   let fatherName = "";
-  if (matchedCustomerIds.length === 1) {
-    const found = customers.find((c) => c.id === matchedCustomerIds[0]);
-    if (found) {
-      customerName = found.name;
-      fatherName = found.fatherName;
-    }
-  } else if (tokens.length >= 3) {
+  if (tokens.length >= 3) {
     customerName = tokens.slice(0, 2).join(" ");
     fatherName = tokens.slice(2).join(" ");
   } else if (tokens.length === 2) {
@@ -318,9 +616,10 @@ export function parseVoiceCommandLocally(
     amount,
     type,
     narration: "",
-    matchedCustomerIds,
-    matchStatus,
-    confidence: amount > 0 && customerName ? "MEDIUM" : "LOW",
+    matchedCustomerIds: [],
+    matchStatus: "NEW_CUSTOMER",
+    matchedBy: "NONE",
+    confidence: "LOW",
     parsedOffline: true,
   };
 }

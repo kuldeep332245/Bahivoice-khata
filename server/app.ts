@@ -1409,6 +1409,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
 
       const customerDirectory = customers.map((c) => ({
         id: c.id,
+        uniqueId: c.uniqueId,
         name: c.name,
         father: c.fatherName,
       }));
@@ -1417,15 +1418,16 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
 ${
   transcriptText
     ? `Command: "${transcriptText}"`
-    : "Listen ONLY to the clearest, closest foreground speaker giving a shop ledger command and transcribe into 'transcript'. Completely IGNORE faint background chatter, distant/side voices, TV/fan noise, or unclear murmur. If only faint/side noise or silence is heard with no clear foreground ledger command, set transcript='', customerName='', fatherName='', amount=0, confidence='LOW'. NEVER invent or guess names or numbers."
+    : "Listen ONLY to the clearest, closest foreground speaker giving a shop ledger command and transcribe into 'transcript'. Completely IGNORE faint background chatter, distant/side voices, TV/fan noise, or unclear murmur. If only faint/side noise or silence is heard with no clear foreground ledger command, set transcript='', customerName='', fatherName='', customerUniqueId='', amount=0, confidence='LOW'. NEVER invent or guess names or numbers."
 }
 Customers:${JSON.stringify(customerDirectory)}
 Rules:
-1. Extract customerName and optional fatherName (e.g. "<CustomerName> <OptionalFatherName> ke <Amount> <udhaar|jama>").
-2. type: "UDHAAR" (udhar/baki/likho/credit) or "JAMA" (jama/diya/paid/vasool/received).
-3. amount: numeric INR amount from speech/text (convert Hindi/regional number words like "do sau"=200, "paanch sau"=500, "ek hazar"=1000). Use 0 if no amount was spoken.
-4. narration: short items/note if spoken, else "".
-5. Match Customers: 1 exact/close match -> matchedCustomerIds=[id], matchStatus="EXACT"; multiple -> all matching ids, "AMBIGUOUS"; none -> [], "NEW_CUSTOMER".`;
+1. CUSTOMER ID ENTRY: If user speaks a customer ID or khata number (e.g. "1003 ke 400 jama", "CUST-1003 200 udhar", "id 1003 500 jama"), match customer by uniqueId, set customerUniqueId=c.uniqueId, customerName=c.name, fatherName=c.fatherName, matchedCustomerIds=[c.id], matchStatus="EXACT", and amount=the rupee amount (NEVER put the customer ID number into amount!).
+2. NAME + FATHER NAME STRICT RULE: Extract spoken customerName and spoken fatherName (transliterate Devanagari/regional speech to Latin script). ONLY match a customer if BOTH customerName AND fatherName match (small phonetic/spelling differences like "Kian"/"Kisan" or "Chunni Lal"/"Chunilal" are OK). If the speaker gives a DIFFERENT fatherName (e.g. spoken father "Ram Lala" vs stored father "Chunilal"), NEVER match that customer — return matchedCustomerIds=[] and matchStatus="NEW_CUSTOMER".
+3. If ONLY customerName was spoken without any fatherName, match customer(s) with matching name (if >1 -> matchStatus="AMBIGUOUS").
+4. type: "UDHAAR" (udhar/baki/likho/credit) or "JAMA" (jama/diya/paid/vasool/received).
+5. amount: numeric INR amount from speech/text (convert Hindi/regional number words like "do sau"=200, "paanch sau"=500, "ek hazar"=1000). Use 0 if no amount was spoken.
+6. narration: short items/note if spoken, else "".`;
 
       const inputBlocks: Array<
         | { type: "text"; text: string }
@@ -1450,6 +1452,7 @@ Rules:
             transcript: { type: "string" },
             customerName: { type: "string" },
             fatherName: { type: "string" },
+            customerUniqueId: { type: "string" },
             amount: { type: "number" },
             type: { type: "string" },
             narration: { type: "string" },
@@ -1464,6 +1467,7 @@ Rules:
             "transcript",
             "customerName",
             "fatherName",
+            "customerUniqueId",
             "amount",
             "type",
             "narration",
@@ -1502,15 +1506,212 @@ Rules:
       }
 
       const rawJson = (parseInteraction.output_text || "{}").trim();
-      const parsed = JSON.parse(rawJson);
+      const parsed = JSON.parse(rawJson) as {
+        transcript?: string;
+        customerName?: string;
+        fatherName?: string;
+        customerUniqueId?: string;
+        amount?: number;
+        type?: string;
+        narration?: string;
+        matchedCustomerIds?: string[];
+        matchStatus?: string;
+        confidence?: string;
+      };
+
+      // Deterministic server-side verification to enforce ID & strict Name + Father Name rules
+      const finalTranscript = String(parsed.transcript || transcriptText || "").trim();
+      const normalizeServerTokens = (val: string) =>
+        String(val || "")
+          .toLowerCase()
+          .replace(/[.,/#!$%^&*;:{}=\-_`~()'"?।|]/g, " ")
+          .replace(/\b(mr|shri|sri|smt|s\/o|son of|pita|father|ji)\b/gi, " ")
+          .split(/\s+/)
+          .filter(Boolean);
+      const compactServer = (val: string) =>
+        normalizeServerTokens(val)
+          .join("")
+          .replace(/sh/g, "s")
+          .replace(/ph/g, "f")
+          .replace(/ee/g, "i")
+          .replace(/oo/g, "u")
+          .replace(/w/g, "v")
+          .replace(/(.)\1+/g, "$1");
+      const levenshtein = (a: string, b: string): number => {
+        const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+        for (let i = 1; i <= a.length; i++) {
+          let prev = dp[0];
+          dp[0] = i;
+          for (let j = 1; j <= b.length; j++) {
+            const tmp = dp[j];
+            dp[j] = Math.min(
+              dp[j] + 1,
+              dp[j - 1] + 1,
+              prev + (a[i - 1] === b[j - 1] ? 0 : 1)
+            );
+            prev = tmp;
+          }
+        }
+        return dp[b.length];
+      };
+      const serverNamesMatch = (spoken: string, stored: string): boolean => {
+        const a = compactServer(spoken);
+        const b = compactServer(stored);
+        if (!a || !b) return false;
+        if (a === b) return true;
+        if (a[0] === b[0] && Math.min(a.length, b.length) >= 4) {
+          const maxD = Math.min(a.length, b.length) >= 8 ? 2 : 1;
+          if (levenshtein(a, b) <= maxD) return true;
+        }
+        const tA = normalizeServerTokens(spoken).map(compactServer);
+        const tB = normalizeServerTokens(stored).map(compactServer);
+        if (tA.length !== tB.length || tA.length === 0) return false;
+        return tA.every((ta, idx) => {
+          const tb = tB[idx];
+          if (ta === tb) return true;
+          return (
+            ta[0] === tb[0] &&
+            Math.min(ta.length, tb.length) >= 4 &&
+            levenshtein(ta, tb) <= 1
+          );
+        });
+      };
+
+      const indicDigits = "०१२३४५६७८९";
+      const asciiTranscript = finalTranscript.replace(/[०-९]/g, (ch) =>
+        String(indicDigits.indexOf(ch))
+      );
+      const idLookup = new Map<string, (typeof customers)[number]>();
+      const numSuffixLookup = new Map<string, (typeof customers)[number]>();
+      for (const c of customers) {
+        idLookup.set(c.uniqueId.trim().toUpperCase(), c);
+        const m = c.uniqueId.match(/(\d+)$/);
+        if (m) numSuffixLookup.set(m[1], c);
+      }
+
+      let idMatchedCustomer: (typeof customers)[number] | undefined;
+      const aiUid = String(parsed.customerUniqueId || "").trim().toUpperCase();
+      if (aiUid) {
+        const numOnly = aiUid.match(/(\d+)$/)?.[1];
+        if (numOnly && new RegExp(`\\b(?:cust[\\s\\-_#]*)?${numOnly}\\b`, "i").test(asciiTranscript)) {
+          idMatchedCustomer =
+            idLookup.get(aiUid) || numSuffixLookup.get(numOnly);
+        }
+      }
+      if (!idMatchedCustomer) {
+        const explicitMatch =
+          asciiTranscript.match(/\bcust[\s\-_#]*(\d{3,6})\b/i) ||
+          asciiTranscript.match(
+            /(?:\b(?:id|customer|khata|account|no|number)\b[\s:#\-]*|#)(\d{3,6})\b/i
+          ) ||
+          asciiTranscript.match(
+            /^\s*(\d{3,6})\s+(?:ke|ki|ka|ko|ne|me|mein|par|pr|के|की|का|को|में)\b/i
+          );
+        if (explicitMatch) {
+          idMatchedCustomer = numSuffixLookup.get(explicitMatch[1]);
+        } else {
+          const nums = Array.from(asciiTranscript.matchAll(/\b(\d{3,6})\b/g));
+          if (nums.length >= 2) {
+            for (const nm of nums) {
+              const found = numSuffixLookup.get(nm[1]);
+              if (found) {
+                idMatchedCustomer = found;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      let finalAmount = Math.max(0, Number(parsed.amount) || 0);
+      let finalName = String(parsed.customerName || "").trim();
+      let finalFather = String(parsed.fatherName || "").trim();
+      let finalUniqueId = "";
+      let finalMatchedIds: string[] = [];
+      let finalMatchStatus: "EXACT" | "AMBIGUOUS" | "NEW_CUSTOMER" = "NEW_CUSTOMER";
+      let finalMatchedBy: "ID" | "NAME_FATHER" | "NAME_ONLY" | "NONE" = "NONE";
+      let finalConfidence: "HIGH" | "MEDIUM" | "LOW" =
+        parsed.confidence === "HIGH" || parsed.confidence === "MEDIUM"
+          ? parsed.confidence
+          : "LOW";
+
+      if (idMatchedCustomer) {
+        finalMatchedIds = [idMatchedCustomer.id];
+        finalMatchStatus = "EXACT";
+        finalMatchedBy = "ID";
+        finalUniqueId = idMatchedCustomer.uniqueId;
+        finalName = idMatchedCustomer.name;
+        finalFather = idMatchedCustomer.fatherName;
+        // Ensure customer ID digits weren't mistakenly put into amount
+        const idNum = Number(idMatchedCustomer.uniqueId.match(/(\d+)$/)?.[1] || -1);
+        if (finalAmount === idNum) {
+          const stripped = asciiTranscript.replace(
+            new RegExp(`\\b(?:cust[\\s\\-_#]*)?${idNum}\\b`, "ig"),
+            " "
+          );
+          const nextNum = stripped.match(/(\d+(?:\.\d+)?)/);
+          finalAmount = nextNum ? Number(nextNum[1]) : 0;
+        }
+        finalConfidence = finalAmount > 0 ? "HIGH" : "MEDIUM";
+      } else if (finalName) {
+        const hasFather = finalFather.length > 0 && finalFather !== "—";
+        if (hasFather) {
+          const strictHits = customers.filter(
+            (c) =>
+              serverNamesMatch(finalName, c.name) &&
+              serverNamesMatch(finalFather, c.fatherName)
+          );
+          if (strictHits.length === 1) {
+            finalMatchedIds = [strictHits[0].id];
+            finalMatchStatus = "EXACT";
+            finalMatchedBy = "NAME_FATHER";
+            finalUniqueId = strictHits[0].uniqueId;
+            finalName = strictHits[0].name;
+            finalFather = strictHits[0].fatherName;
+            finalConfidence = finalAmount > 0 ? "HIGH" : "MEDIUM";
+          } else if (strictHits.length > 1) {
+            finalMatchedIds = strictHits.map((c) => c.id);
+            finalMatchStatus = "AMBIGUOUS";
+            finalMatchedBy = "NAME_FATHER";
+            finalConfidence = "MEDIUM";
+          } else {
+            // Different father's name -> NEVER match existing customer!
+            finalMatchedIds = [];
+            finalMatchStatus = "NEW_CUSTOMER";
+            finalMatchedBy = "NONE";
+          }
+        } else {
+          const nameOnlyHits = customers.filter((c) =>
+            serverNamesMatch(finalName, c.name)
+          );
+          if (nameOnlyHits.length === 1) {
+            finalMatchedIds = [nameOnlyHits[0].id];
+            finalMatchStatus = "EXACT";
+            finalMatchedBy = "NAME_ONLY";
+            finalConfidence = "MEDIUM";
+          } else if (nameOnlyHits.length > 1) {
+            finalMatchedIds = nameOnlyHits.map((c) => c.id);
+            finalMatchStatus = "AMBIGUOUS";
+            finalMatchedBy = "NAME_ONLY";
+            finalConfidence = "MEDIUM";
+          }
+        }
+      }
 
       res.json({
         ok: true,
         parsed: {
-          ...parsed,
-          transcript: parsed.transcript || transcriptText || "",
+          transcript: finalTranscript,
+          customerName: finalName,
+          fatherName: finalFather,
+          customerUniqueId: finalUniqueId,
           type: parsed.type === "JAMA" ? "JAMA" : "UDHAAR",
-          amount: Math.max(0, Number(parsed.amount) || 0),
+          amount: finalAmount,
+          narration: String(parsed.narration || "").trim(),
+          matchedCustomerIds: finalMatchedIds,
+          matchStatus: finalMatchStatus,
+          matchedBy: finalMatchedBy,
+          confidence: finalConfidence,
         },
       });
     } catch (err: unknown) {

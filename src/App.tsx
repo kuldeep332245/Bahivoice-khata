@@ -78,6 +78,7 @@ import {
   buildWhatsAppMessage,
   buildWhatsAppUrl,
   filterTransactionsByDate,
+  findDuplicateCustomer,
   formatFeedTimestamp,
   formatINR,
   getCustomerBalance,
@@ -485,6 +486,17 @@ export default function App() {
 
   function handleAddCustomer(customer: Customer) {
     if (!ledger) return;
+    const existingDup = findDuplicateCustomer(
+      ledger.customers,
+      customer.name,
+      customer.fatherName,
+      customer.mobile
+    );
+    if (existingDup) {
+      setShowNewCustomerModal(false);
+      setSelectedCustomerId(existingDup.id);
+      return;
+    }
     const next: ShopLedgerState = {
       ...ledger,
       customers: [...ledger.customers, customer],
@@ -531,7 +543,17 @@ export default function App() {
       return;
     }
 
-    const { customer, isNewCustomer, type, amount, narration } = params;
+    const { customer: rawCustomer, isNewCustomer, type, amount, narration } = params;
+    const existingDup = isNewCustomer
+      ? findDuplicateCustomer(
+          ledger.customers,
+          rawCustomer.name,
+          rawCustomer.fatherName,
+          rawCustomer.mobile
+        )
+      : null;
+    const customer = existingDup || rawCustomer;
+    const shouldAddNewCustomer = Boolean(isNewCustomer && !existingDup);
 
     const oldBalance = getCustomerBalance(customer.id, ledger.transactions);
     const newBalance =
@@ -548,7 +570,7 @@ export default function App() {
       pendingSync: !isOnline,
     };
 
-    const nextCustomers = isNewCustomer
+    const nextCustomers = shouldAddNewCustomer
       ? [...ledger.customers, customer]
       : ledger.customers;
 

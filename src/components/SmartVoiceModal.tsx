@@ -21,6 +21,7 @@ import {
 import { startWavVoiceRecorder, WavRecorderHandle } from "../utils/audioRecorder";
 import { LANGUAGE_OPTIONS, t } from "../utils/i18n";
 import {
+  findDuplicateCustomer,
   formatDateTimeReadable,
   formatINR,
   generateNextCustomerUniqueId,
@@ -72,7 +73,7 @@ interface SpeechRecognitionInstance {
 
 const SAMPLE_VOICE_COMMANDS = [
   "Ramesh Kumar Chunilal ke 200 rupaye udhar",
-  "Ramesh Kumar Chunilal ke 100 rupaye jama",
+  "1003 ke 400 rupaye jama",
   "Ramesh Kumar ke 150 rupaye udhar",
   "Vikram Joshi Harish ke 350 rupaye udhar",
 ];
@@ -108,6 +109,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
   const [newName, setNewName] = useState("");
   const [newFather, setNewFather] = useState("");
   const [newMobile, setNewMobile] = useState("");
+  const [duplicateExisting, setDuplicateExisting] = useState<Customer | null>(null);
 
   const wavRecorderRef = useRef<WavRecorderHandle | null>(null);
   const speechRecRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -566,20 +568,35 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       .filter((c): c is Customer => Boolean(c));
 
     if (matched.length === 1 && result.amount > 0) {
-      onConfirmTransaction({
-        customer: matched[0],
-        isNewCustomer: false,
-        type: result.type,
-        amount: result.amount,
-        narration: result.narration?.trim() || "Voice entry",
-        source: "VOICE",
-      });
+      const strictVerified =
+        result.matchedBy === "ID" ||
+        result.matchedBy === "NAME_FATHER" ||
+        (result.matchedBy === undefined && result.confidence === "HIGH");
+
+      if (strictVerified) {
+        onConfirmTransaction({
+          customer: matched[0],
+          isNewCustomer: false,
+          type: result.type,
+          amount: result.amount,
+          narration: result.narration?.trim() || "Voice entry",
+          source: "VOICE",
+        });
+        return;
+      }
+
+      // Father name was not spoken -> pause on confirm card so user verifies Father Name
+      setSelectedCustomer(matched[0]);
+      setIsNewCustomerFlow(false);
+      setCountdownPaused(true);
+      setStage("confirm");
       return;
     }
 
     if (matched.length === 1) {
       setSelectedCustomer(matched[0]);
       setIsNewCustomerFlow(false);
+      setCountdownPaused(result.matchedBy === "NAME_ONLY");
       setStage("confirm");
     } else if (matched.length > 1) {
       setStage("disambiguate");
@@ -587,6 +604,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       setNewName(result.customerName || "");
       setNewFather(result.fatherName || "");
       setNewMobile("");
+      setDuplicateExisting(null);
       setStage("new_customer");
     }
   }
@@ -594,8 +612,9 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
   function handleCreateQuickCustomer(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setDuplicateExisting(null);
     const cleanName = newName.trim();
-    const cleanFather = newFather.trim() || "—";
+    const cleanFather = newFather.trim();
     const digits = newMobile.replace(/\D/g, "");
     const cleanMobile = digits ? normalizeMobile(digits) : "";
 
@@ -603,8 +622,21 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       setError("Customer Name is required.");
       return;
     }
+    if (!cleanFather) {
+      setError("Father's Name dalna zaroori hai taaki duplicate ya galat entry na ho.");
+      return;
+    }
     if (cleanMobile && cleanMobile.length !== 10) {
       setError("Please enter a valid 10-digit mobile number or leave it blank.");
+      return;
+    }
+
+    const dup = findDuplicateCustomer(customers, cleanName, cleanFather, cleanMobile);
+    if (dup) {
+      setDuplicateExisting(dup);
+      setError(
+        `Yeh customer pehle se add hai: ${dup.name} (S/o ${dup.fatherName} · ${dup.uniqueId}). Duplicate customer add nahi ho sakta.`
+      );
       return;
     }
 
@@ -1032,11 +1064,40 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
               </div>
             </div>
 
+            {duplicateExisting && (
+              <button
+                type="button"
+                onClick={() => {
+                  const amt = Number(editAmount);
+                  if (amt > 0) {
+                    onConfirmTransaction({
+                      customer: duplicateExisting,
+                      isNewCustomer: false,
+                      type: editType,
+                      amount: amt,
+                      narration: editNarration.trim() || "Voice entry",
+                      source: "VOICE",
+                    });
+                  } else {
+                    setSelectedCustomer(duplicateExisting);
+                    setIsNewCustomerFlow(false);
+                    setError(null);
+                    setDuplicateExisting(null);
+                    setStage("confirm");
+                  }
+                }}
+                className="w-full h-11 rounded-xl bg-[#2C4A3E] hover:bg-[#1E352C] text-white text-xs font-semibold cursor-pointer"
+              >
+                Use Existing: {duplicateExisting.name} (S/o {duplicateExisting.fatherName} · {duplicateExisting.uniqueId})
+              </button>
+            )}
+
             <div className="flex items-center gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => {
                   stoppingRef.current = false;
+                  setDuplicateExisting(null);
                   setStage("capture");
                 }}
                 className="h-12 px-4 rounded-xl border border-[#DCE2D9] bg-[#F4F3EC] hover:bg-[#E8EFE9] text-sm font-semibold text-[#1E2E27] cursor-pointer"
