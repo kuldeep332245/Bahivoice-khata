@@ -1,12 +1,14 @@
 import React, { useState } from "react";
 import {
   ArrowLeft,
+  Ban,
   Edit3,
   FileDown,
   MessageCircle,
   Phone,
   PlusCircle,
   Share2,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
@@ -56,6 +58,9 @@ interface CustomerDetailScreenProps {
     photoDataUrl?: string;
   }) => void;
   onDeleteTransaction: (tx: Transaction) => void;
+  onEditCustomer?: (customer: Customer) => void;
+  onToggleBlockCustomer?: (customer: Customer) => void;
+  onDeleteCustomer?: (customer: Customer) => void;
   onTriggerWhatsApp: (params: {
     customer: Customer;
     message: string;
@@ -74,6 +79,9 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
   onBack,
   onSaveManualEntry,
   onDeleteTransaction,
+  onEditCustomer,
+  onToggleBlockCustomer,
+  onDeleteCustomer,
   onTriggerWhatsApp,
 }) => {
   const [showManualModal, setShowManualModal] = useState(false);
@@ -244,12 +252,71 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
           className="bg-white/[0.98] border border-[#B9C9BC] border-l-4 border-l-[#173B2D] rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg shadow-[#173B2D]/10"
         >
           <div>
-            <h1 className="text-xl font-bold text-[#1E2E27]">{customer.name}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-bold text-[#1E2E27]">{customer.name}</h1>
+              {customer.blocked && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-800 text-[11px] font-bold">
+                  Blocked
+                </span>
+              )}
+            </div>
             <p className="text-sm text-[#4A554E] mt-1">
               {t(language, "fatherPrefix")} {customer.fatherName} ·{" "}
-              <span className="font-mono">{customer.uniqueId}</span> ·{" "}
-              <span className="font-mono">+91 {customer.mobile}</span>
+              <span className="font-mono">{customer.uniqueId}</span>
+              {customer.mobile ? (
+                <>
+                  {" "}
+                  · <span className="font-mono">+91 {customer.mobile}</span>
+                </>
+              ) : null}
             </p>
+            {(onEditCustomer || onToggleBlockCustomer || onDeleteCustomer) && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {onEditCustomer && (
+                  <button
+                    type="button"
+                    onClick={() => onEditCustomer(customer)}
+                    className="px-3 py-1.5 rounded-lg border border-[#DCE2D9] bg-[#F4F3EC] hover:bg-[#E8EFE9] text-xs font-semibold text-[#1E2E27] flex items-center gap-1 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit</span>
+                  </button>
+                )}
+                {onToggleBlockCustomer && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleBlockCustomer(customer)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                      customer.blocked
+                        ? "border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800"
+                        : "border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {customer.blocked ? (
+                      <>
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>Unblock</span>
+                      </>
+                    ) : (
+                      <>
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>Block</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                {onDeleteCustomer && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteCustomer(customer)}
+                    className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="sm:text-right pt-3 sm:pt-0 border-t sm:border-t-0 border-[#E6EBE2]">
@@ -430,6 +497,11 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
             whileHover={ANTICIPATION_HOVER}
             whileTap={SQUASH_TAP}
             onClick={() => {
+              if (customer.blocked) {
+                setShareToast("Customer blocked hai. Entry karne ke liye pehle Unblock karein.");
+                setTimeout(() => setShareToast(null), 3500);
+                return;
+              }
               if (entryQuotaReached && onRequireSubscription) {
                 onRequireSubscription();
                 return;
@@ -437,7 +509,11 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
               setEditingTx(null);
               setShowManualModal(true);
             }}
-            className="h-11 rounded-xl bg-[#D94E1F] hover:bg-[#B83E14] text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shadow-md"
+            className={`h-11 rounded-xl text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shadow-md ${
+              customer.blocked
+                ? "bg-slate-400 hover:bg-slate-500"
+                : "bg-[#D94E1F] hover:bg-[#B83E14]"
+            }`}
           >
             <PlusCircle className="w-4 h-4 shrink-0" />
             <span className="truncate">{t(language, "addManualEntry")}</span>

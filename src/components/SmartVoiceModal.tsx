@@ -21,11 +21,13 @@ import {
 import { startWavVoiceRecorder, WavRecorderHandle } from "../utils/audioRecorder";
 import { LANGUAGE_OPTIONS, t } from "../utils/i18n";
 import {
+  extractSpokenCustomerId,
   findDuplicateCustomer,
   formatDateTimeReadable,
   formatINR,
   generateNextCustomerUniqueId,
   getCustomerBalance,
+  matchCustomersByNameAndFather,
   normalizeMobile,
   parseVoiceCommandLocally,
 } from "../utils/ledgerHelpers";
@@ -455,6 +457,47 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
         return;
       }
 
+      const buildVoiceCandidatePayload = (hintText?: string) => {
+        if (customers.length <= 120) {
+          return customers.map((c) => ({
+            id: c.id,
+            uniqueId: c.uniqueId,
+            name: c.name,
+            fatherName: c.fatherName,
+            balance: 0,
+          }));
+        }
+        const hintTokens = (hintText || "")
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((w) => w.length >= 2);
+        const picked: typeof customers = [];
+        const seen = new Set<string>();
+        if (hintTokens.length > 0) {
+          for (const c of customers) {
+            const hay = `${c.uniqueId} ${c.name} ${c.fatherName}`.toLowerCase();
+            if (hintTokens.some((tok) => hay.includes(tok))) {
+              picked.push(c);
+              seen.add(c.id);
+              if (picked.length >= 100) break;
+            }
+          }
+        }
+        for (let i = customers.length - 1; i >= 0 && picked.length < 120; i--) {
+          if (!seen.has(customers[i].id)) {
+            picked.push(customers[i]);
+            seen.add(customers[i].id);
+          }
+        }
+        return picked.map((c) => ({
+          id: c.id,
+          uniqueId: c.uniqueId,
+          name: c.name,
+          fatherName: c.fatherName,
+          balance: 0,
+        }));
+      };
+
       const cleanMime = rawMimeType.split(";")[0].trim() || "audio/wav";
       const res = await fetch("/api/voice/parse", {
         method: "POST",
@@ -464,13 +507,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
           audioBase64: base64,
           mimeType: cleanMime,
           language,
-          customers: customers.map((c) => ({
-            id: c.id,
-            uniqueId: c.uniqueId,
-            name: c.name,
-            fatherName: c.fatherName,
-            balance: getCustomerBalance(c.id, transactions),
-          })),
+          customers: buildVoiceCandidatePayload(),
         }),
       });
       const json = await res.json();
@@ -517,6 +554,23 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
         return;
       }
 
+      const hintTokens = clean
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length >= 2);
+      const compactCandidates =
+        customers.length <= 120
+          ? customers
+          : [
+              ...customers
+                .filter((c) => {
+                  const hay = `${c.uniqueId} ${c.name} ${c.fatherName}`.toLowerCase();
+                  return hintTokens.some((tok) => hay.includes(tok));
+                })
+                .slice(0, 100),
+              ...customers.slice(-40),
+            ].slice(0, 120);
+
       const res = await fetch("/api/voice/parse", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -524,12 +578,12 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
         body: JSON.stringify({
           transcript: clean,
           language,
-          customers: customers.map((c) => ({
+          customers: compactCandidates.map((c) => ({
             id: c.id,
             uniqueId: c.uniqueId,
             name: c.name,
             fatherName: c.fatherName,
-            balance: getCustomerBalance(c.id, transactions),
+            balance: 0,
           })),
         }),
       });
@@ -544,7 +598,45 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
     }
   }
 
-  function handleParsedResult(result: VoiceParseResult) {
+  function handleParsedResult(rawResult: VoiceParseResult) {
+    // Reconcile against FULL customer list (supports 20,000+ customers seamlessly)
+    let result = rawResult;
+    if (result.matchedCustomerIds.length === 0) {
+      const fullIdHit = result.transcript
+        ? extractSpokenCustomerId(result.transcript, customers)
+        : null;
+      if (fullIdHit) {
+        result = {
+          ...result,
+          customerName: fullIdHit.customer.name,
+          fatherName: fullIdHit.customer.fatherName,
+          customerUniqueId: fullIdHit.customer.uniqueId,
+          matchedCustomerIds: [fullIdHit.customer.id],
+          matchStatus: "EXACT",
+          matchedBy: "ID",
+          confidence: result.amount > 0 ? "HIGH" : "MEDIUM",
+        };
+      } else if (result.customerName.trim()) {
+        const fullMatch = matchCustomersByNameAndFather(
+          customers,
+          result.customerName,
+          result.fatherName
+        );
+        if (fullMatch.matchedIds.length > 0) {
+          result = {
+            ...result,
+            matchedCustomerIds: fullMatch.matchedIds,
+            matchStatus: fullMatch.matchStatus,
+            matchedBy: fullMatch.matchedBy,
+            confidence:
+              fullMatch.matchedBy === "NAME_FATHER" && result.amount > 0
+                ? "HIGH"
+                : "MEDIUM",
+          };
+        }
+      }
+    }
+
     if (
       (!result.transcript.trim() && !result.customerName.trim() && result.amount <= 0) ||
       (result.amount <= 0 && result.matchedCustomerIds.length === 0)
@@ -566,6 +658,15 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
     const matched = result.matchedCustomerIds
       .map((id) => customers.find((c) => c.id === id))
       .filter((c): c is Customer => Boolean(c));
+
+    if (matched.length === 1 && matched[0].blocked) {
+      setStage("capture");
+      stoppingRef.current = false;
+      setError(
+        `${matched[0].name} (${matched[0].uniqueId}) block hai. Entry karne ke liye All Customers se Unblock karein.`
+      );
+      return;
+    }
 
     if (matched.length === 1 && result.amount > 0) {
       const strictVerified =

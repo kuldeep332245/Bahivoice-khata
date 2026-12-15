@@ -51,6 +51,58 @@ export function purgeExpiredBinLocally(state: ShopLedgerState): ShopLedgerState 
   };
 }
 
+const IDB_NAME = "bahivoice_ledger_db";
+const IDB_STORE = "ledgers";
+
+function openLedgerIdb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("IndexedDB unavailable"));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+  });
+}
+
+async function saveLedgerIdb(mobile: string, data: ShopLedgerState) {
+  try {
+    const db = await openLedgerIdb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).put(data, ledgerKey(mobile));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore IndexedDB errors in restricted environments
+  }
+}
+
+export async function loadLocalLedgerAsync(mobile: string): Promise<ShopLedgerState | null> {
+  const fromLocal = loadLocalLedger(mobile);
+  if (fromLocal) return fromLocal;
+  try {
+    const db = await openLedgerIdb();
+    const record = await new Promise<ShopLedgerState | undefined>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const req = tx.objectStore(IDB_STORE).get(ledgerKey(mobile));
+      req.onsuccess = () => resolve(req.result as ShopLedgerState | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    return record ? purgeExpiredBinLocally(record) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadLocalLedger(mobile: string): ShopLedgerState | null {
   try {
     const raw = localStorage.getItem(ledgerKey(mobile));
@@ -64,16 +116,29 @@ export function loadLocalLedger(mobile: string): ShopLedgerState | null {
 export function saveLocalLedger(state: ShopLedgerState, markDirty = true) {
   const mobile = state.shop.mobile;
   const cleaned = purgeExpiredBinLocally(state);
-  localStorage.setItem(ledgerKey(mobile), JSON.stringify(cleaned));
-  if (markDirty) {
-    localStorage.setItem(dirtyKey(mobile), "1");
-  } else {
-    localStorage.removeItem(dirtyKey(mobile));
+  void saveLedgerIdb(mobile, cleaned);
+  try {
+    localStorage.setItem(ledgerKey(mobile), JSON.stringify(cleaned));
+  } catch {
+    // If ledger grows past 5MB localStorage limit (e.g. 20k+ customers), IndexedDB holds full data safely
+  }
+  try {
+    if (markDirty) {
+      localStorage.setItem(dirtyKey(mobile), "1");
+    } else {
+      localStorage.removeItem(dirtyKey(mobile));
+    }
+  } catch {
+    // ignore
   }
 }
 
 export function hasPendingSync(mobile: string): boolean {
-  return localStorage.getItem(dirtyKey(mobile)) === "1";
+  try {
+    return localStorage.getItem(dirtyKey(mobile)) === "1";
+  } catch {
+    return false;
+  }
 }
 
 export function loadWhatsAppOutbox(mobile: string): PendingWhatsAppMessage[] {
@@ -87,7 +152,11 @@ export function loadWhatsAppOutbox(mobile: string): PendingWhatsAppMessage[] {
 }
 
 export function saveWhatsAppOutbox(mobile: string, list: PendingWhatsAppMessage[]) {
-  localStorage.setItem(outboxKey(mobile), JSON.stringify(list.slice(0, 50)));
+  try {
+    localStorage.setItem(outboxKey(mobile), JSON.stringify(list.slice(0, 50)));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export async function syncLedgerToCloud(

@@ -140,6 +140,7 @@ export interface ShopDataRecord {
     name: string;
     fatherName: string;
     mobile: string;
+    blocked?: boolean;
     createdAt: string;
   }>;
   transactions: Array<{
@@ -476,7 +477,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
-      fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), "utf8");
+      fs.writeFileSync(STORE_FILE, JSON.stringify(store), "utf8");
     } catch {
       // Ignore write failures in stateless serverless environments
     }
@@ -602,7 +603,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
 
   const app = express();
   const jsonParser = express.json({
-    limit: "15mb",
+    limit: "35mb",
     verify: (req, _res, buf) => {
       (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
     },

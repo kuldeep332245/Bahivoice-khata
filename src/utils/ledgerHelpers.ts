@@ -300,7 +300,8 @@ export function findDuplicateCustomer(
   customers: Customer[],
   name: string,
   fatherName: string,
-  mobile?: string
+  mobile?: string,
+  excludeCustomerId?: string
 ): Customer | null {
   const targetName = phoneticCompact(name);
   const targetFather = phoneticCompact(fatherName);
@@ -308,6 +309,7 @@ export function findDuplicateCustomer(
   if (!targetName) return null;
 
   for (const c of customers) {
+    if (excludeCustomerId && c.id === excludeCustomerId) continue;
     const cName = phoneticCompact(c.name);
     const cFather = phoneticCompact(c.fatherName);
     const cMobile = normalizeMobile(c.mobile);
@@ -334,7 +336,8 @@ export function extractSpokenCustomerId(
   const byFullId = new Map<string, Customer>();
 
   for (const c of customers) {
-    const fullKey = c.uniqueId.trim().toUpperCase();
+    const fullKey = (c.uniqueId || "").trim().toUpperCase();
+    if (!fullKey) continue;
     byFullId.set(fullKey, c);
     const numMatch = fullKey.match(/(\d+)$/);
     if (numMatch) {

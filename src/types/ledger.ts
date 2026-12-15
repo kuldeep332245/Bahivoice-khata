@@ -45,6 +45,7 @@ export interface Customer {
   name: string;
   fatherName: string;
   mobile: string;
+  blocked?: boolean;
   createdAt: string;
 }
 
