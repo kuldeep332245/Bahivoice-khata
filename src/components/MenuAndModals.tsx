@@ -185,7 +185,11 @@ export const HamburgerMenuDrawer: React.FC<HamburgerMenuProps> = ({
                       : "text-[#C25224]"
                   }`}
                 />
-                <span>Plan · ₹150 / 2 Mo</span>
+                <span>
+                  {isProActive && shop.subscription?.planName
+                    ? shop.subscription.planName
+                    : "Plans · ₹100 se shuru"}
+                </span>
               </span>
               <span className="text-xs font-mono font-bold">
                 {isProActive ? "ACTIVE" : `${Math.min(totalEntriesUsed, 100)}/100`}

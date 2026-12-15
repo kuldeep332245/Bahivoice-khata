@@ -14,27 +14,102 @@ const __dirname = path.dirname(__filename);
 export const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, "..");
 
 const FREE_ENTRY_LIMIT = 100;
-const PLAN_PRICE_INR = 150;
-const PLAN_AMOUNT_PAISE = 15000;
-const PLAN_DURATION_DAYS = 60;
+
+export type SubscriptionPlanId = "2m" | "4m" | "6m" | "12m";
+
+export interface SubscriptionPlanOption {
+  id: SubscriptionPlanId;
+  label: string;
+  durationLabel: string;
+  months: number;
+  days: number;
+  amountInr: number;
+  amountPaise: number;
+  title: string;
+  badge?: string;
+}
+
+const SUBSCRIPTION_PLANS: Record<SubscriptionPlanId, SubscriptionPlanOption> = {
+  "2m": {
+    id: "2m",
+    label: "2 Months",
+    durationLabel: "2 Months (60 Days)",
+    months: 2,
+    days: 60,
+    amountInr: 100,
+    amountPaise: 10000,
+    title: "2 Months Unlimited (₹100)",
+  },
+  "4m": {
+    id: "4m",
+    label: "4 Months",
+    durationLabel: "4 Months (120 Days)",
+    months: 4,
+    days: 120,
+    amountInr: 200,
+    amountPaise: 20000,
+    title: "4 Months Unlimited (₹200)",
+  },
+  "6m": {
+    id: "6m",
+    label: "6 Months",
+    durationLabel: "6 Months (180 Days)",
+    months: 6,
+    days: 180,
+    amountInr: 250,
+    amountPaise: 25000,
+    title: "6 Months Unlimited (₹250)",
+    badge: "Popular",
+  },
+  "12m": {
+    id: "12m",
+    label: "1 Year",
+    durationLabel: "1 Year (365 Days)",
+    months: 12,
+    days: 365,
+    amountInr: 500,
+    amountPaise: 50000,
+    title: "1 Year Unlimited (₹500)",
+    badge: "Best Value",
+  },
+};
+
+function resolveSubscriptionPlan(rawPlanId?: unknown, rawAmountInr?: unknown): SubscriptionPlanOption {
+  const key = String(rawPlanId || "").trim().toLowerCase() as SubscriptionPlanId;
+  if (key && key in SUBSCRIPTION_PLANS) {
+    return SUBSCRIPTION_PLANS[key];
+  }
+  const numAmount = Number(rawAmountInr);
+  if (Number.isFinite(numAmount)) {
+    const matched = Object.values(SUBSCRIPTION_PLANS).find((p) => p.amountInr === numAmount);
+    if (matched) return matched;
+  }
+  return SUBSCRIPTION_PLANS["2m"];
+}
+
 const PORT = Number(process.env.PORT || 3000);
 const IS_VERCEL = Boolean(process.env.VERCEL);
 
 export interface SubscriptionRecord {
+  planId?: SubscriptionPlanId;
   planName: string;
   amountInr: number;
+  planDays?: number;
   status: "FREE" | "ACTIVE" | "PENDING_VERIFICATION" | "EXPIRED";
   activatedAt?: string;
   expiresAt?: string;
   orderId?: string;
   paymentId?: string;
+  receiptNo?: string;
   pendingUtr?: string;
   pendingTxRef?: string;
-  verifiedBy?: "razorpay" | "webhook" | "owner";
+  pendingPlanId?: SubscriptionPlanId;
+  verifiedBy?: "razorpay" | "webhook" | "upi_webhook" | "owner";
 }
 
 export interface PendingPaymentRecord {
   mobile: string;
+  planId?: SubscriptionPlanId;
   amountInr: number;
   planDays: number;
   mode: "razorpay" | "upi";
@@ -466,21 +541,30 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
   }
 
-  function activateTwoMonthPlan(
+  function generateReceiptNo(): string {
+    return `RCP-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+  }
+
+  function activateSubscriptionPlan(
     record: ShopDataRecord,
     details: {
+      planId?: SubscriptionPlanId;
       orderId?: string;
       paymentId?: string;
-      verifiedBy: "razorpay" | "webhook" | "owner";
+      verifiedBy: "razorpay" | "webhook" | "upi_webhook" | "owner";
     }
   ): ShopDataRecord {
+    const plan = resolveSubscriptionPlan(
+      details.planId || record.shop.subscription?.pendingPlanId,
+      record.shop.subscription?.amountInr
+    );
     const now = new Date();
     const baseMs =
       isSubscriptionActive(record.shop.subscription) && record.shop.subscription?.expiresAt
         ? new Date(record.shop.subscription.expiresAt).getTime()
         : now.getTime();
     const expiresAt = new Date(
-      baseMs + PLAN_DURATION_DAYS * 24 * 60 * 60 * 1000
+      baseMs + plan.days * 24 * 60 * 60 * 1000
     ).toISOString();
 
     return {
@@ -489,13 +573,16 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
         ...record.shop,
         lastSyncedAt: now.toISOString(),
         subscription: {
-          planName: "2 Months Unlimited (₹150)",
-          amountInr: PLAN_PRICE_INR,
+          planId: plan.id,
+          planName: plan.title,
+          amountInr: plan.amountInr,
+          planDays: plan.days,
           status: "ACTIVE",
           activatedAt: now.toISOString(),
           expiresAt,
           orderId: details.orderId,
           paymentId: details.paymentId,
+          receiptNo: generateReceiptNo(),
           verifiedBy: details.verifiedBy,
         },
       },
@@ -1110,7 +1197,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     ) {
       res.status(402).json({
         error:
-          "100 free entries limit reached. Activate ₹150 (2-Month Plan) to add more entries.",
+          "100 free entries limit reached. Pack activate karein (₹100 se shuru) aur unlimited entries likhein.",
         code: "SUBSCRIPTION_REQUIRED",
         totalEntriesCreated: existingTotalEntries,
       });
@@ -1613,19 +1700,21 @@ Rules:
     });
   });
 
-  // Subscription Config
+  // Subscription Config & Plans
   app.get("/api/subscription/config", (_req, res) => {
     const rzpKeyId = process.env.RAZORPAY_KEY_ID?.trim() || "";
     const rzpSecret = process.env.RAZORPAY_KEY_SECRET?.trim() || "";
     const ownerUpiId = process.env.OWNER_UPI_ID?.trim() || "";
     const ownerUpiName = process.env.OWNER_UPI_NAME?.trim() || "BahiVoice Khata";
     const staticQrUrl = getStaticOwnerQrUrl();
+    const defaultPlan = SUBSCRIPTION_PLANS["2m"];
 
     res.json({
       ok: true,
       freeEntryLimit: FREE_ENTRY_LIMIT,
-      planPriceInr: PLAN_PRICE_INR,
-      planDays: PLAN_DURATION_DAYS,
+      planPriceInr: defaultPlan.amountInr,
+      planDays: defaultPlan.days,
+      plans: Object.values(SUBSCRIPTION_PLANS),
       razorpayEnabled: Boolean(rzpKeyId && rzpSecret),
       razorpayKeyId: rzpKeyId || null,
       ownerUpiConfigured: Boolean(ownerUpiId),
@@ -1659,6 +1748,45 @@ Rules:
     });
   });
 
+  function ensureShopInStoreForBilling(
+    store: StoreShape,
+    mobile: string,
+    bodyShopProfile?: Partial<ShopDataRecord["shop"]>
+  ): ShopDataRecord | null {
+    const found = store.shops[mobile];
+    if (found) return found;
+    if (IS_VERCEL && bodyShopProfile && normalizeMobile(bodyShopProfile.mobile || "") === mobile) {
+      const nowIso = new Date().toISOString();
+      const restored: ShopDataRecord = {
+        shop: {
+          id: bodyShopProfile.id || `shop-${Date.now()}`,
+          shopkeeperName: String(bodyShopProfile.shopkeeperName || "Shopkeeper"),
+          shopName: String(bodyShopProfile.shopName || "BahiVoice Shop"),
+          shopAddress: String(bodyShopProfile.shopAddress || ""),
+          mobile,
+          language: String(bodyShopProfile.language || "en"),
+          totalEntriesCreated: Number(bodyShopProfile.totalEntriesCreated || 0),
+          subscription: bodyShopProfile.subscription,
+          createdAt: bodyShopProfile.createdAt || nowIso,
+          lastSyncedAt: nowIso,
+        },
+        customers: [],
+        transactions: [],
+        recycleBin: [],
+        templates: { ...DEFAULT_TEMPLATES },
+        whatsappSettings: {
+          senderNumber: mobile,
+          autoSendOnEntry: true,
+          webhookUrl: "",
+        },
+      };
+      store.shops[mobile] = restored;
+      saveStore(store);
+      return restored;
+    }
+    return null;
+  }
+
   app.post("/api/subscription/create-order", async (req, res) => {
     const mobile = normalizeMobile(req.body?.mobile);
     if (mobile.length !== 10) {
@@ -1666,8 +1794,9 @@ Rules:
       return;
     }
 
+    const plan = resolveSubscriptionPlan(req.body?.planId, req.body?.amountInr);
     const store = ensureStore();
-    const existing = store.shops[mobile];
+    const existing = ensureShopInStoreForBilling(store, mobile, req.body?.shopProfile);
     if (!existing) {
       res.status(404).json({ error: "Shop account not found." });
       return;
@@ -1704,10 +1833,10 @@ Rules:
       const params = new URLSearchParams({
         pa: ownerUpiId,
         pn: ownerUpiName,
-        am: PLAN_PRICE_INR.toFixed(2),
+        am: plan.amountInr.toFixed(2),
         cu: "INR",
         tr: txRef,
-        tn: "BahiVoice Khata 2 Month Plan",
+        tn: `BahiVoice ${plan.label} Plan`,
       });
       const qs = params.toString();
       const genericUri = `upi://pay?${qs}`;
@@ -1738,12 +1867,13 @@ Rules:
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            amount: PLAN_AMOUNT_PAISE,
+            amount: plan.amountPaise,
             currency: "INR",
             receipt: txRef,
             notes: {
               mobile,
-              plan: "2_MONTHS_150",
+              planId: plan.id,
+              plan: `${plan.id.toUpperCase()}_${plan.amountInr}`,
             },
           }),
           signal: AbortSignal.timeout(8000),
@@ -1755,8 +1885,9 @@ Rules:
         if (orderRes.ok && orderJson.id) {
           store.pendingPayments[orderJson.id] = {
             mobile,
-            amountInr: PLAN_PRICE_INR,
-            planDays: PLAN_DURATION_DAYS,
+            planId: plan.id,
+            amountInr: plan.amountInr,
+            planDays: plan.days,
             mode: "razorpay",
             orderId: orderJson.id,
             txRef,
@@ -1768,9 +1899,11 @@ Rules:
             mode: "razorpay",
             keyId: rzpKeyId,
             orderId: orderJson.id,
-            amountPaise: PLAN_AMOUNT_PAISE,
-            amountInr: PLAN_PRICE_INR,
-            planDays: PLAN_DURATION_DAYS,
+            planId: plan.id,
+            planName: plan.title,
+            amountPaise: plan.amountPaise,
+            amountInr: plan.amountInr,
+            planDays: plan.days,
             shopName: existing.shop.shopName,
             ...upiPayload,
           });
@@ -1784,8 +1917,9 @@ Rules:
 
     store.pendingPayments[txRef] = {
       mobile,
-      amountInr: PLAN_PRICE_INR,
-      planDays: PLAN_DURATION_DAYS,
+      planId: plan.id,
+      amountInr: plan.amountInr,
+      planDays: plan.days,
       mode: "upi",
       txRef,
       createdAt: new Date().toISOString(),
@@ -1795,9 +1929,11 @@ Rules:
     res.json({
       ok: true,
       mode: "upi",
-      amountPaise: PLAN_AMOUNT_PAISE,
-      amountInr: PLAN_PRICE_INR,
-      planDays: PLAN_DURATION_DAYS,
+      planId: plan.id,
+      planName: plan.title,
+      amountPaise: plan.amountPaise,
+      amountInr: plan.amountInr,
+      planDays: plan.days,
       shopName: existing.shop.shopName,
       ...upiPayload,
     });
@@ -1830,6 +1966,7 @@ Rules:
       return;
     }
 
+    const plan = resolveSubscriptionPlan(pending.planId, pending.amountInr);
     const expectedSig = crypto
       .createHmac("sha256", rzpSecret)
       .update(`${orderId}|${paymentId}`)
@@ -1858,12 +1995,12 @@ Rules:
       if (
         !payRes.ok ||
         payJson.order_id !== orderId ||
-        payJson.amount !== PLAN_AMOUNT_PAISE ||
+        payJson.amount !== plan.amountPaise ||
         payJson.currency !== "INR" ||
         (payJson.status !== "captured" && payJson.status !== "authorized")
       ) {
         res.status(400).json({
-          error: "Payment is not completed or amount does not match ₹150.",
+          error: `Payment is not completed or amount does not match ₹${plan.amountInr}.`,
         });
         return;
       }
@@ -1880,7 +2017,8 @@ Rules:
       return;
     }
 
-    const updated = activateTwoMonthPlan(refreshShopSubscription(existing), {
+    const updated = activateSubscriptionPlan(refreshShopSubscription(existing), {
+      planId: plan.id,
       orderId,
       paymentId,
       verifiedBy: "razorpay",
@@ -1923,7 +2061,7 @@ Rules:
             amount?: number;
             currency?: string;
             status?: string;
-            notes?: { mobile?: string };
+            notes?: { mobile?: string; planId?: string };
           };
         };
       };
@@ -1931,16 +2069,23 @@ Rules:
 
     if (event.event === "payment.captured" || event.event === "order.paid") {
       const entity = event.payload?.payment?.entity;
-      if (entity && entity.amount === PLAN_AMOUNT_PAISE && entity.currency === "INR") {
+      if (entity && entity.currency === "INR" && typeof entity.amount === "number") {
         const store = ensureStore();
         const orderId = entity.order_id || "";
+        const pending = store.pendingPayments?.[orderId];
         const mobile = normalizeMobile(
-          entity.notes?.mobile || store.pendingPayments?.[orderId]?.mobile || ""
+          entity.notes?.mobile || pending?.mobile || ""
         );
-        if (mobile && store.shops[mobile]) {
-          store.shops[mobile] = activateTwoMonthPlan(
+        const amountInr = Math.round(entity.amount / 100);
+        const plan = resolveSubscriptionPlan(
+          entity.notes?.planId || pending?.planId,
+          amountInr
+        );
+        if (mobile && store.shops[mobile] && entity.amount === plan.amountPaise) {
+          store.shops[mobile] = activateSubscriptionPlan(
             refreshShopSubscription(store.shops[mobile]),
             {
+              planId: plan.id,
               orderId,
               paymentId: entity.id,
               verifiedBy: "webhook",
@@ -1957,10 +2102,74 @@ Rules:
     res.json({ ok: true });
   });
 
+  // Automated UPI / Bank SMS Notification Webhook (for MacroDroid / Tasker / Payment Alerts)
+  app.post("/api/subscription/upi-webhook", (req, res) => {
+    const secret =
+      process.env.UPI_WEBHOOK_SECRET?.trim() ||
+      process.env.OWNER_ADMIN_PASSCODE?.trim() ||
+      "";
+    const provided = String(
+      req.headers["x-webhook-secret"] || req.body?.secret || ""
+    ).trim();
+
+    if (!secret || !provided || !safeTimingEqualHex(provided, secret)) {
+      res.status(401).json({ error: "Invalid UPI webhook secret." });
+      return;
+    }
+
+    const utr = String(req.body?.utr || "").trim().toUpperCase();
+    const mobileArg = normalizeMobile(req.body?.mobile || "");
+    const amountInr = Number(req.body?.amountInr || req.body?.amount || 0);
+
+    const store = ensureStore();
+    let targetMobile = mobileArg && store.shops[mobileArg] ? mobileArg : "";
+
+    if (!targetMobile && utr) {
+      const matched = Object.values(store.shops).find(
+        (s) =>
+          s.shop.subscription?.status === "PENDING_VERIFICATION" &&
+          s.shop.subscription?.pendingUtr === utr
+      );
+      if (matched) targetMobile = matched.shop.mobile;
+    }
+
+    if (!targetMobile && amountInr > 0) {
+      const candidates = Object.values(store.shops).filter(
+        (s) =>
+          s.shop.subscription?.status === "PENDING_VERIFICATION" &&
+          s.shop.subscription?.amountInr === amountInr
+      );
+      if (candidates.length === 1) {
+        targetMobile = candidates[0].shop.mobile;
+      }
+    }
+
+    if (!targetMobile || !store.shops[targetMobile]) {
+      res.status(404).json({ error: "No matching pending subscription found." });
+      return;
+    }
+
+    const existing = refreshShopSubscription(store.shops[targetMobile]);
+    const plan = resolveSubscriptionPlan(
+      existing.shop.subscription?.pendingPlanId,
+      amountInr || existing.shop.subscription?.amountInr
+    );
+    const updated = activateSubscriptionPlan(existing, {
+      planId: plan.id,
+      paymentId: utr || existing.shop.subscription?.pendingUtr || `UPI_${Date.now()}`,
+      verifiedBy: "upi_webhook",
+    });
+    store.shops[targetMobile] = updated;
+    saveStore(store);
+
+    res.json({ ok: true, verified: true, mobile: targetMobile, data: updated });
+  });
+
   app.post("/api/subscription/submit-utr", (req, res) => {
     const mobile = normalizeMobile(req.body?.mobile);
     const utr = String(req.body?.utr || "").trim().toUpperCase();
     const txRef = String(req.body?.txRef || "").trim();
+    const plan = resolveSubscriptionPlan(req.body?.planId, req.body?.amountInr);
 
     if (mobile.length !== 10 || !/^[A-Z0-9]{10,24}$/.test(utr)) {
       res.status(400).json({
@@ -1970,7 +2179,7 @@ Rules:
     }
 
     const store = ensureStore();
-    const existing = store.shops[mobile];
+    const existing = ensureShopInStoreForBilling(store, mobile, req.body?.shopProfile);
     if (!existing) {
       res.status(404).json({ error: "Shop account not found." });
       return;
@@ -1988,11 +2197,14 @@ Rules:
         ...refreshed.shop,
         lastSyncedAt: new Date().toISOString(),
         subscription: {
-          planName: "2 Months Unlimited (₹150)",
-          amountInr: PLAN_PRICE_INR,
+          planId: plan.id,
+          planName: plan.title,
+          amountInr: plan.amountInr,
+          planDays: plan.days,
           status: "PENDING_VERIFICATION",
           pendingUtr: utr,
           pendingTxRef: txRef || undefined,
+          pendingPlanId: plan.id,
         },
       },
     };
@@ -2035,7 +2247,12 @@ Rules:
 
     const refreshed = refreshShopSubscription(existing);
     const utr = refreshed.shop.subscription?.pendingUtr;
-    const updated = activateTwoMonthPlan(refreshed, {
+    const plan = resolveSubscriptionPlan(
+      req.body?.planId || refreshed.shop.subscription?.pendingPlanId,
+      req.body?.amountInr || refreshed.shop.subscription?.amountInr
+    );
+    const updated = activateSubscriptionPlan(refreshed, {
+      planId: plan.id,
       paymentId: utr || `UTR_${Date.now()}`,
       verifiedBy: "owner",
     });
@@ -2241,7 +2458,12 @@ Rules:
 
     const refreshed = refreshShopSubscription(existing);
     const utr = refreshed.shop.subscription?.pendingUtr;
-    const updated = activateTwoMonthPlan(refreshed, {
+    const plan = resolveSubscriptionPlan(
+      req.body?.planId || refreshed.shop.subscription?.pendingPlanId,
+      req.body?.amountInr || refreshed.shop.subscription?.amountInr
+    );
+    const updated = activateSubscriptionPlan(refreshed, {
+      planId: plan.id,
       paymentId: utr || `ADMIN_${Date.now()}`,
       verifiedBy: "owner",
     });

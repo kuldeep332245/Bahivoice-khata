@@ -314,9 +314,10 @@ export default function App() {
             saveLocalLedger(json.data, false);
             setLedger(json.data);
             if (json.subscriptionActive) {
+              const sub = json.data.shop.subscription;
               setReceiptBanner({
-                title: "2-Month Plan Activated (₹150)",
-                subtitle: "Payment verify ho gaya hai. Ab unlimited entries add karein!",
+                title: `${sub?.planName || "Unlimited Plan"} Activated!`,
+                subtitle: `Payment confirm ho gaya${sub?.receiptNo ? ` · Receipt: ${sub.receiptNo}` : ""}. Ab unlimited entries add karein!`,
               });
             }
           }

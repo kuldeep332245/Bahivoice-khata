@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -6,9 +6,12 @@ import {
   Clock,
   CreditCard,
   Crown,
+  Download,
   Loader2,
   Lock,
+  MessageCircle,
   QrCode,
+  Receipt,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -16,13 +19,19 @@ import {
   X,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { ShopLedgerState, ShopProfile } from "../types/ledger";
+import ownerQrAsset from "../assets/owner-qr.jpeg";
+import {
+  ShopLedgerState,
+  ShopProfile,
+  SubscriptionPlanId,
+} from "../types/ledger";
 import {
   ANTICIPATION_HOVER,
   ARC_MODAL_VARIANTS,
   SQUASH_TAP,
   STAGED_BACKDROP,
 } from "../utils/motionPresets";
+import { downloadSubscriptionReceiptPdf } from "../utils/pdfStatement";
 
 interface RazorpayCheckoutResponse {
   razorpay_order_id: string;
@@ -41,10 +50,68 @@ declare global {
   }
 }
 
+export interface PlanOption {
+  id: SubscriptionPlanId;
+  label: string;
+  durationLabel: string;
+  months: number;
+  days: number;
+  amountInr: number;
+  amountPaise: number;
+  title: string;
+  badge?: string;
+}
+
+const DEFAULT_PLANS: PlanOption[] = [
+  {
+    id: "2m",
+    label: "2 Months",
+    durationLabel: "2 Months (60 Days)",
+    months: 2,
+    days: 60,
+    amountInr: 100,
+    amountPaise: 10000,
+    title: "2 Months Unlimited (₹100)",
+  },
+  {
+    id: "4m",
+    label: "4 Months",
+    durationLabel: "4 Months (120 Days)",
+    months: 4,
+    days: 120,
+    amountInr: 200,
+    amountPaise: 20000,
+    title: "4 Months Unlimited (₹200)",
+  },
+  {
+    id: "6m",
+    label: "6 Months",
+    durationLabel: "6 Months (180 Days)",
+    months: 6,
+    days: 180,
+    amountInr: 250,
+    amountPaise: 25000,
+    title: "6 Months Unlimited (₹250)",
+    badge: "Popular",
+  },
+  {
+    id: "12m",
+    label: "1 Year",
+    durationLabel: "1 Year (365 Days)",
+    months: 12,
+    days: 365,
+    amountInr: 500,
+    amountPaise: 50000,
+    title: "1 Year Unlimited (₹500)",
+    badge: "Best Value",
+  },
+];
+
 interface SubscriptionConfig {
   freeEntryLimit: number;
   planPriceInr: number;
   planDays: number;
+  plans?: PlanOption[];
   razorpayEnabled: boolean;
   razorpayKeyId: string | null;
   ownerUpiConfigured: boolean;
@@ -57,6 +124,8 @@ interface CreateOrderResponse {
   mode: "razorpay" | "upi";
   keyId?: string;
   orderId?: string;
+  planId: SubscriptionPlanId;
+  planName: string;
   amountPaise: number;
   amountInr: number;
   planDays: number;
@@ -124,12 +193,16 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   onClose,
 }) => {
   const [config, setConfig] = useState<SubscriptionConfig | null>(null);
+  const [selectedPlanId, setSelectedPlanId] = useState<SubscriptionPlanId>(
+    shop.subscription?.pendingPlanId || shop.subscription?.planId || "2m"
+  );
   const [order, setOrder] = useState<CreateOrderResponse | null>(null);
   const [loadingOrder, setLoadingOrder] = useState(true);
-  const [showOnlineOptions, setShowOnlineOptions] = useState(limitReached);
+  const [showOnlineOptions, setShowOnlineOptions] = useState(false);
   const [awaitingAutoVerify, setAwaitingAutoVerify] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [verifyingRzp, setVerifyingRzp] = useState(false);
+  const [downloadingReceipt, setDownloadingReceipt] = useState(false);
 
   const [utr, setUtr] = useState(shop.subscription?.pendingUtr || "");
   const [submittingUtr, setSubmittingUtr] = useState(false);
@@ -142,6 +215,16 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     type: "success" | "info" | "error";
     text: string;
   } | null>(null);
+
+  const plans = useMemo(
+    () => (config?.plans && config.plans.length > 0 ? config.plans : DEFAULT_PLANS),
+    [config?.plans]
+  );
+
+  const selectedPlan = useMemo(
+    () => plans.find((p) => p.id === selectedPlanId) || plans[0],
+    [plans, selectedPlanId]
+  );
 
   const isPlanActive =
     shop.subscription?.status === "ACTIVE" &&
@@ -175,7 +258,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             setJustActivated(true);
             setNotice({
               type: "success",
-              text: "Payment Verified! 2-Month Plan (₹150) activate ho gaya hai. App open ho raha hai...",
+              text: `Payment Confirm Ho Gaya! ${json.data.shop.subscription?.planName || "Plan"} activate ho gaya hai. Neeche aapki receipt taiyar hai.`,
             });
             onPlanUpdated(json.data);
           } else {
@@ -183,7 +266,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           }
         }
       } catch {
-        // ignore network hiccup during polling
+        // ignore transient network error while polling
       } finally {
         if (!silent) setCheckingStatus(false);
       }
@@ -191,47 +274,64 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     [isOnline, onPlanUpdated, shop.mobile]
   );
 
-  // Load config & prepare payment order / QR on mount
+  // Load config once
   useEffect(() => {
     let active = true;
-    async function init() {
+    fetch("/api/subscription/config")
+      .then(async (r) => (r.ok ? ((await r.json()) as SubscriptionConfig) : null))
+      .then((cfg) => {
+        if (cfg && active) setConfig(cfg);
+      })
+      .catch(() => {
+        // default fallback plans remain active
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Create/refresh order whenever selected plan changes
+  useEffect(() => {
+    let active = true;
+    async function prepareOrder() {
+      if (!isOnline || isPlanActive) {
+        setLoadingOrder(false);
+        return;
+      }
       setLoadingOrder(true);
       try {
-        const cfgRes = await fetch("/api/subscription/config");
-        if (cfgRes.ok && active) {
-          const cfgJson = (await cfgRes.json()) as SubscriptionConfig & { ok: boolean };
-          setConfig(cfgJson);
-        }
-
-        if (isOnline && !isPlanActive) {
-          const orderRes = await fetch("/api/subscription/create-order", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ mobile: shop.mobile }),
-          });
-          if (orderRes.ok && active) {
-            const orderJson = (await orderRes.json()) as CreateOrderResponse;
-            setOrder(orderJson);
-          }
+        const orderRes = await fetch("/api/subscription/create-order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mobile: shop.mobile,
+            planId: selectedPlan.id,
+            amountInr: selectedPlan.amountInr,
+            shopProfile: shop,
+          }),
+        });
+        if (orderRes.ok && active) {
+          const orderJson = (await orderRes.json()) as CreateOrderResponse;
+          setOrder(orderJson);
         }
       } catch {
         if (active) {
           setNotice({
             type: "error",
-            text: "Payment details load nahi ho paye. Internet connection check karein.",
+            text: "Order reference load nahi hua, par aap neeche QR par pay kar sakte hain.",
           });
         }
       } finally {
         if (active) setLoadingOrder(false);
       }
     }
-    init();
+    prepareOrder();
     return () => {
       active = false;
     };
-  }, [isOnline, isPlanActive, shop.mobile]);
+  }, [isOnline, isPlanActive, selectedPlan.id, selectedPlan.amountInr, shop]);
 
-  // Auto-verify automatically when returning from GPay / PhonePe / Paytm
+  // Auto-verify automatically when returning from UPI app or awaiting webhook/owner approval
   useEffect(() => {
     if (!awaitingAutoVerify && !isPendingVerification) return;
 
@@ -245,7 +345,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     document.addEventListener("visibilitychange", handleReturn);
     const intervalId = window.setInterval(() => {
       checkSubscriptionStatus(true);
-    }, 6000);
+    }, 4000);
 
     return () => {
       window.removeEventListener("focus", handleReturn);
@@ -254,19 +354,11 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     };
   }, [awaitingAutoVerify, checkSubscriptionStatus, isPendingVerification]);
 
-  useEffect(() => {
-    if (!justActivated) return;
-    const timer = window.setTimeout(() => {
-      onClose();
-    }, 1500);
-    return () => window.clearTimeout(timer);
-  }, [justActivated, onClose]);
-
   async function handleRazorpayPay(preferredApp?: "gpay" | "phonepe" | "paytm" | "upi") {
     if (!order?.orderId || !order?.keyId) {
       setNotice({
         type: "info",
-        text: "Auto-checkout ke liye Owner QR scan karein ya Razorpay keys Secrets mein add karein.",
+        text: "Direct QR scan karke ₹" + selectedPlan.amountInr + " pay karein aur neeche 12-digit UTR number daalein.",
       });
       return;
     }
@@ -278,7 +370,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
       setVerifyingRzp(false);
       setNotice({
         type: "error",
-        text: "Razorpay checkout load nahi hua. Neeche diye QR / UPI options use karein.",
+        text: "Razorpay checkout load nahi hua. Neeche Owner QR scan karke pay karein.",
       });
       return;
     }
@@ -288,7 +380,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
       amount: order.amountPaise,
       currency: "INR",
       name: "BahiVoice Khata",
-      description: `2 Months Unlimited Entries (${shop.shopName})`,
+      description: `${selectedPlan.title} (${shop.shopName})`,
       order_id: order.orderId,
       prefill: {
         name: shop.shopkeeperName,
@@ -297,6 +389,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
       notes: {
         preferredApp: preferredApp || "upi",
         shopMobile: shop.mobile,
+        planId: selectedPlan.id,
       },
       config: {
         display: {
@@ -311,7 +404,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
         },
       },
       theme: {
-        color: "#2C4A3E",
+        color: "#173B2D",
       },
       modal: {
         ondismiss: () => {
@@ -340,7 +433,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             setJustActivated(true);
             setNotice({
               type: "success",
-              text: "Payment Auto-Verified! Aapka 2-Month Plan activate ho gaya hai. App open ho raha hai...",
+              text: `Payment Auto-Verified! ${selectedPlan.title} activate ho gaya hai. Receipt neeche dekhein.`,
             });
             onPlanUpdated(verifyJson.data);
           } else {
@@ -377,7 +470,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     if (!/^[A-Z0-9]{10,24}$/.test(cleanUtr)) {
       setNotice({
         type: "error",
-        text: "Valid 12-digit UPI UTR / Transaction ID dalein (payment app receipt se).",
+        text: "Valid 12-digit UPI UTR / Transaction ID dalein (GPay/PhonePe receipt se).",
       });
       return;
     }
@@ -391,6 +484,9 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           mobile: shop.mobile,
           utr: cleanUtr,
           txRef: order?.txRef,
+          planId: selectedPlan.id,
+          amountInr: selectedPlan.amountInr,
+          shopProfile: shop,
         }),
       });
       const json = (await res.json().catch(() => ({}))) as {
@@ -403,7 +499,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
         setAwaitingAutoVerify(true);
         setNotice({
           type: "info",
-          text: "UTR submit ho gaya! Owner approval milte hi app apne aap unlock ho jayega.",
+          text: `UTR (${cleanUtr}) submit ho gaya! Payment verify hote hi apne aap confirm होकर receipt khul jayegi.`,
         });
       } else {
         setNotice({
@@ -433,6 +529,8 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
         body: JSON.stringify({
           mobile: shop.mobile,
           passcode: ownerPasscode.trim(),
+          planId: selectedPlan.id,
+          amountInr: selectedPlan.amountInr,
         }),
       });
       const json = (await res.json().catch(() => ({}))) as {
@@ -446,7 +544,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
         setJustActivated(true);
         setNotice({
           type: "success",
-          text: "Verified! 2-Month Plan (₹150) successfully activated. App open ho raha hai...",
+          text: `Verified! ${json.data.shop.subscription?.planName || selectedPlan.title} activate ho gaya hai. Receipt neeche dekhein.`,
         });
         onPlanUpdated(json.data);
       } else {
@@ -465,16 +563,66 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     }
   }
 
-  const qrImageSrc = order?.staticQrUrl || config?.staticQrUrl || order?.qrDataUrl || null;
+  const qrImageSrc =
+    order?.staticQrUrl || config?.staticQrUrl || order?.qrDataUrl || ownerQrAsset;
   const upiLinks = order?.upiLinks || null;
 
-  const expiresFormatted = shop.subscription?.expiresAt
-    ? new Date(shop.subscription.expiresAt).toLocaleDateString("en-IN", {
+  const activeSub = shop.subscription;
+  const receiptNo =
+    activeSub?.receiptNo ||
+    `RCP-${(activeSub?.paymentId || activeSub?.activatedAt || shop.mobile).toString().slice(-8).toUpperCase()}`;
+  const activatedAtIso = activeSub?.activatedAt || new Date().toISOString();
+  const expiresAtIso = activeSub?.expiresAt || new Date().toISOString();
+
+  const expiresFormatted = activeSub?.expiresAt
+    ? new Date(activeSub.expiresAt).toLocaleDateString("en-IN", {
         day: "2-digit",
         month: "short",
         year: "numeric",
       })
     : null;
+
+  const activatedFormatted = activeSub?.activatedAt
+    ? new Date(activeSub.activatedAt).toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      })
+    : null;
+
+  async function handleDownloadReceipt() {
+    if (!activeSub) return;
+    setDownloadingReceipt(true);
+    try {
+      await downloadSubscriptionReceiptPdf({
+        shop,
+        receiptNo,
+        planName: activeSub.planName,
+        amountInr: activeSub.amountInr,
+        paymentId: activeSub.paymentId || activeSub.orderId || "Verified",
+        activatedAt: activatedAtIso,
+        expiresAt: expiresAtIso,
+        verifiedBy: activeSub.verifiedBy,
+      });
+    } finally {
+      setDownloadingReceipt(false);
+    }
+  }
+
+  function handleShareReceiptWhatsApp() {
+    if (!activeSub) return;
+    const msg = [
+      `✅ *BahiVoice Khata — Payment Confirmation Receipt*`,
+      `Receipt No: ${receiptNo}`,
+      `Shop: ${shop.shopName} (+91 ${shop.mobile})`,
+      `Pack: ${activeSub.planName}`,
+      `Amount Paid: ₹${activeSub.amountInr}`,
+      `Payment / UTR: ${activeSub.paymentId || "Verified"}`,
+      `Valid Till: ${expiresFormatted || "-"}`,
+      `Status: ACTIVE (Unlimited Entries)`,
+    ].join("\n");
+    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener,noreferrer");
+  }
 
   return (
     <motion.div
@@ -494,15 +642,15 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-11 h-11 rounded-xl bg-[#2C4A3E] text-white flex items-center justify-center shadow-sm shrink-0">
+            <div className="w-11 h-11 rounded-xl bg-[#173B2D] text-white flex items-center justify-center shadow-sm shrink-0">
               <Crown className="w-6 h-6" />
             </div>
             <div>
               <h2 className="text-lg font-bold text-[#1E2E27]">
-                BahiVoice Plan · ₹150 / 2 Months
+                BahiVoice Khata Packs
               </h2>
               <p className="text-xs text-[#4A554E]">
-                100 Entries Free · Uske baad ₹150 mein 60 din unlimited entries
+                100 Entries Free · Uske baad apni pasand ka pack chunein
               </p>
             </div>
           </div>
@@ -516,66 +664,6 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             <X className="w-5 h-5" />
           </motion.button>
         </div>
-
-        {/* Quota / Plan Banner */}
-        {isPlanActive ? (
-          <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="text-sm font-bold text-emerald-900">
-                  2-Month Unlimited Plan Active
-                </p>
-                <p className="text-xs text-emerald-700 mt-0.5">
-                  Valid till {expiresFormatted} · Total entries: {totalEntriesUsed}
-                </p>
-              </div>
-            </div>
-            <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold shrink-0">
-              ACTIVE
-            </span>
-          </div>
-        ) : (
-          <div
-            className={`rounded-2xl border p-4 space-y-2 ${
-              limitReached
-                ? "bg-red-50 border-red-200"
-                : "bg-[#E8EFE9] border-[#C6D4C8]"
-            }`}
-          >
-            <div className="flex items-center justify-between text-xs font-bold">
-              <span className={limitReached ? "text-red-800" : "text-[#2C4A3E]"}>
-                {limitReached
-                  ? "100 Free Entries Puri Ho Gayi Hain!"
-                  : `Free Trial: ${totalEntriesUsed} / ${freeLimit} Entries Used`}
-              </span>
-              <span
-                className={`font-mono ${
-                  limitReached ? "text-red-700" : "text-[#2C4A3E]"
-                }`}
-              >
-                {limitReached ? "0 Left" : `${freeRemaining} Free Left`}
-              </span>
-            </div>
-            <div className="h-2.5 w-full rounded-full bg-white/85 overflow-hidden border border-[#DCE2D9]">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  limitReached ? "bg-red-600" : "bg-[#2C4A3E]"
-                }`}
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
-            <p
-              className={`text-[11px] ${
-                limitReached ? "text-red-700 font-medium" : "text-[#4A554E]"
-              }`}
-            >
-              {limitReached
-                ? "Nayi voice ya manual entry add karne ke liye neeche QR ya Online Payment se ₹150 pay karein. Payment hote hi app automatically khul jayega."
-                : "Aap abhi free entries use kar rahe hain. Chahein to abhi ₹150 ka 2-month plan activate kar sakte hain."}
-            </p>
-          </div>
-        )}
 
         {/* Notice Banner */}
         {notice && (
@@ -595,225 +683,373 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           </div>
         )}
 
-        {/* Pending Verification Banner */}
-        {isPendingVerification && (
-          <div className="rounded-xl bg-[#FAF0EA] border border-[#E9C8B6] p-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <Clock className="w-4 h-4 text-[#C25224] shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-[#9A3D17]">
-                  Verification Pending · UTR {shop.subscription?.pendingUtr}
-                </p>
-                <p className="text-[11px] text-[#9A3D17]/85 mt-0.5">
-                  Auto-checking payment status... Confirm hote hi app unlock ho jayega.
-                </p>
+        {/* Active Plan + Official Payment Receipt */}
+        {isPlanActive && activeSub ? (
+          <div className="space-y-3.5">
+            <div className="rounded-2xl bg-emerald-50 border border-emerald-300 p-4 flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-bold text-emerald-900">
+                    {justActivated ? "Payment Confirmed & Pack Active!" : activeSub.planName}
+                  </p>
+                  <p className="text-xs text-emerald-700 mt-0.5">
+                    Valid till {expiresFormatted} · Total entries: {totalEntriesUsed}
+                  </p>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold shrink-0">
+                ACTIVE
+              </span>
+            </div>
+
+            {/* Official Confirmation Receipt Card */}
+            <div className="rounded-2xl border-2 border-[#173B2D]/20 bg-white overflow-hidden shadow-sm">
+              <div className="bg-[#173B2D] px-4 py-3 text-white flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Receipt className="w-4 h-4 text-emerald-300" />
+                  <span className="text-xs font-bold tracking-wide uppercase">
+                    Payment Confirmation Receipt
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono bg-white/15 px-2 py-0.5 rounded">
+                  PAID
+                </span>
+              </div>
+
+              <div className="p-4 space-y-2 text-xs">
+                <div className="flex justify-between gap-2 py-1 border-b border-[#EEF2EC]">
+                  <span className="text-[#68736C]">Receipt No.</span>
+                  <span className="font-mono font-bold text-[#1E2E27]">{receiptNo}</span>
+                </div>
+                <div className="flex justify-between gap-2 py-1 border-b border-[#EEF2EC]">
+                  <span className="text-[#68736C]">Shop Name</span>
+                  <span className="font-bold text-[#1E2E27] text-right">{shop.shopName}</span>
+                </div>
+                <div className="flex justify-between gap-2 py-1 border-b border-[#EEF2EC]">
+                  <span className="text-[#68736C]">Mobile</span>
+                  <span className="font-mono font-semibold text-[#1E2E27]">+91 {shop.mobile}</span>
+                </div>
+                <div className="flex justify-between gap-2 py-1 border-b border-[#EEF2EC]">
+                  <span className="text-[#68736C]">Selected Pack</span>
+                  <span className="font-bold text-[#173B2D] text-right">{activeSub.planName}</span>
+                </div>
+                <div className="flex justify-between gap-2 py-1 border-b border-[#EEF2EC]">
+                  <span className="text-[#68736C]">Amount Paid</span>
+                  <span className="font-mono font-bold text-emerald-700">
+                    ₹{activeSub.amountInr}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2 py-1 border-b border-[#EEF2EC]">
+                  <span className="text-[#68736C]">Payment / UTR ID</span>
+                  <span className="font-mono text-[#1E2E27]">
+                    {activeSub.paymentId || activeSub.orderId || "Verified"}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2 py-1 border-b border-[#EEF2EC]">
+                  <span className="text-[#68736C]">Activated On</span>
+                  <span className="font-medium text-[#1E2E27]">{activatedFormatted || "-"}</span>
+                </div>
+                <div className="flex justify-between gap-2 py-1">
+                  <span className="text-[#68736C]">Valid Till</span>
+                  <span className="font-bold text-[#173B2D]">{expiresFormatted || "-"}</span>
+                </div>
+              </div>
+
+              <div className="px-4 pb-4 pt-1 grid grid-cols-2 gap-2">
+                <motion.button
+                  type="button"
+                  whileTap={SQUASH_TAP}
+                  disabled={downloadingReceipt}
+                  onClick={handleDownloadReceipt}
+                  className="h-10 rounded-xl bg-[#173B2D] hover:bg-[#0F2A20] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {downloadingReceipt ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>Download Receipt PDF</span>
+                </motion.button>
+                <motion.button
+                  type="button"
+                  whileTap={SQUASH_TAP}
+                  onClick={handleShareReceiptWhatsApp}
+                  className="h-10 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Share WhatsApp</span>
+                </motion.button>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => checkSubscriptionStatus(false)}
-              disabled={checkingStatus}
-              className="px-3 py-1.5 rounded-lg bg-[#C25224] text-white text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${checkingStatus ? "animate-spin" : ""}`}
-              />
-              <span>Check</span>
-            </button>
-          </div>
-        )}
 
-        {!isPlanActive && (
+            <motion.button
+              type="button"
+              whileTap={SQUASH_TAP}
+              onClick={onClose}
+              className="w-full h-11 rounded-xl bg-[#D94E1F] hover:bg-[#B83E14] text-white text-sm font-bold cursor-pointer shadow-sm"
+            >
+              Khata Shuru Karein →
+            </motion.button>
+          </div>
+        ) : (
           <>
-            {/* 1. Scan & Pay Owner QR */}
+            {/* 100 Free Entries Progress */}
+            <div
+              className={`rounded-2xl border p-4 space-y-2 ${
+                limitReached
+                  ? "bg-red-50 border-red-200"
+                  : "bg-[#E8EFE9] border-[#C6D4C8]"
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span className={limitReached ? "text-red-800" : "text-[#2C4A3E]"}>
+                  {limitReached
+                    ? "100 Free Entries Puri Ho Gayi Hain!"
+                    : `Free Trial: ${totalEntriesUsed} / ${freeLimit} Entries Used`}
+                </span>
+                <span
+                  className={`font-mono ${
+                    limitReached ? "text-red-700" : "text-[#2C4A3E]"
+                  }`}
+                >
+                  {limitReached ? "0 Left" : `${freeRemaining} Free Left`}
+                </span>
+              </div>
+              <div className="h-2.5 w-full rounded-full bg-white/85 overflow-hidden border border-[#DCE2D9]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    limitReached ? "bg-red-600" : "bg-[#173B2D]"
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <p
+                className={`text-[11px] ${
+                  limitReached ? "text-red-700 font-medium" : "text-[#4A554E]"
+                }`}
+              >
+                {limitReached
+                  ? "Nayi entry add karne ke liye neeche se apna pack chunein aur QR par pay karein. Confirm hote hi receipt milegi aur app khul jayega."
+                  : "Har user ko 100 entries bilkul free hain. Uske baad neeche diye saste packs mein se ek chunein."}
+              </p>
+            </div>
+
+            {/* 4 Subscription Pack Selector */}
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-[#1E2E27]">
+                1. Apna Pack Chunein:
+              </p>
+              <div className="grid grid-cols-2 gap-2.5">
+                {plans.map((plan) => {
+                  const selected = plan.id === selectedPlan.id;
+                  return (
+                    <motion.button
+                      key={plan.id}
+                      type="button"
+                      whileTap={SQUASH_TAP}
+                      onClick={() => setSelectedPlanId(plan.id)}
+                      className={`relative rounded-xl border p-3 text-left transition-all cursor-pointer ${
+                        selected
+                          ? "bg-[#173B2D] border-[#173B2D] text-white shadow-md"
+                          : "bg-white border-[#DCE2D9] text-[#1E2E27] hover:border-[#173B2D]/40"
+                      }`}
+                    >
+                      {plan.badge && (
+                        <span
+                          className={`absolute -top-2 right-2.5 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wide ${
+                            selected
+                              ? "bg-[#D94E1F] text-white"
+                              : "bg-[#FAF0EA] text-[#C25224] border border-[#E9C8B6]"
+                          }`}
+                        >
+                          {plan.badge}
+                        </span>
+                      )}
+                      <div className="text-[11px] font-semibold opacity-85">
+                        {plan.label}
+                      </div>
+                      <div className="text-xl font-extrabold font-mono mt-0.5">
+                        ₹{plan.amountInr}
+                      </div>
+                      <div
+                        className={`text-[10px] mt-0.5 ${
+                          selected ? "text-emerald-100" : "text-[#68736C]"
+                        }`}
+                      >
+                        {plan.days} Days Unlimited
+                      </div>
+                    </motion.button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Pending Verification Banner */}
+            {isPendingVerification && (
+              <div className="rounded-xl bg-[#FAF0EA] border border-[#E9C8B6] p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Clock className="w-4 h-4 text-[#C25224] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#9A3D17]">
+                      Auto-Confirm Check · ₹{shop.subscription?.amountInr || selectedPlan.amountInr} · UTR {shop.subscription?.pendingUtr}
+                    </p>
+                    <p className="text-[11px] text-[#9A3D17]/85 mt-0.5">
+                      Har 4 second mein auto-check ho raha hai. Confirm hote hi receipt mil jayegi.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => checkSubscriptionStatus(false)}
+                  disabled={checkingStatus}
+                  className="px-3 py-1.5 rounded-lg bg-[#C25224] text-white text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${checkingStatus ? "animate-spin" : ""}`}
+                  />
+                  <span>Check</span>
+                </button>
+              </div>
+            )}
+
+            {/* 2. Scan & Pay Owner QR */}
             <div className="rounded-2xl border border-[#DCE2D9] bg-white p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-[#1E2E27] flex items-center gap-1.5">
-                  <QrCode className="w-4 h-4 text-[#2C4A3E]" />
-                  <span>Scan &amp; Pay Owner QR (₹150)</span>
+                  <QrCode className="w-4 h-4 text-[#173B2D]" />
+                  <span>
+                    2. Scan &amp; Pay ₹{selectedPlan.amountInr} ({selectedPlan.label})
+                  </span>
                 </span>
                 {order?.txRef && (
-                  <span className="text-[11px] font-mono text-[#68736C]">
+                  <span className="text-[10px] font-mono text-[#68736C]">
                     Ref: {order.txRef}
                   </span>
                 )}
               </div>
 
               {loadingOrder ? (
-                <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-[#68736C]">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#2C4A3E]" />
-                  <span>Payment QR taiyar ho raha hai...</span>
-                </div>
-              ) : qrImageSrc ? (
-                <div className="flex flex-col items-center gap-2 py-1">
-                  <div className="p-2.5 rounded-2xl border border-[#DCE2D9] bg-[#FCFBF7] shadow-xs">
-                    <img
-                      src={qrImageSrc}
-                      alt="Owner Payment QR Code"
-                      className="w-48 h-48 object-contain rounded-xl"
-                    />
-                  </div>
-                  <p className="text-xs font-semibold text-[#4A554E]">
-                    {config?.ownerUpiName || "BahiVoice Khata"} · ₹150 (2 Months)
-                  </p>
+                <div className="py-6 flex flex-col items-center justify-center gap-2 text-xs text-[#68736C]">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#173B2D]" />
+                  <span>QR aur order taiyar ho raha hai...</span>
                 </div>
               ) : (
-                <div className="rounded-xl border border-dashed border-[#DCE2D9] bg-[#FCFBF7] p-5 text-center space-y-1.5">
-                  <QrCode className="w-9 h-9 text-[#2C4A3E] mx-auto opacity-80" />
-                  <p className="text-xs font-bold text-[#1E2E27]">
-                    Owner QR Photo Abhi Add Nahi Hui Hai
-                  </p>
-                  <p className="text-[11px] text-[#68736C]">
-                    Apna QR code photo chat mein bhejein ya Settings &gt; Secrets mein OWNER_UPI_ID add karein — turant yahan live QR aa jayega.
-                  </p>
+                <div className="flex flex-col items-center gap-2 py-1">
+                  <div className="p-2 rounded-2xl border border-[#DCE2D9] bg-[#18181B] shadow-xs">
+                    <img
+                      src={qrImageSrc}
+                      alt="Owner Google Pay QR Code"
+                      className="w-52 h-52 object-contain rounded-xl"
+                    />
+                  </div>
+                  <div className="text-center">
+                    <p className="text-xs font-bold text-[#173B2D]">
+                      GPay / PhonePe / Paytm se ₹{selectedPlan.amountInr} Scan &amp; Pay karein
+                    </p>
+                    <p className="text-[11px] text-[#68736C]">
+                      Selected Pack: {selectedPlan.title}
+                    </p>
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* 2. "Online Payment" Button -> Expands GPay / PhonePe / Paytm */}
-            <div className="rounded-2xl border border-[#E9C8B6] bg-[#FAF0EA] p-4 space-y-3">
-              <motion.button
-                type="button"
-                whileHover={ANTICIPATION_HOVER}
-                whileTap={SQUASH_TAP}
-                onClick={() => setShowOnlineOptions((prev) => !prev)}
-                className="w-full h-12 px-4 rounded-xl bg-[#C25224] hover:bg-[#A6421B] text-white text-sm font-bold flex items-center justify-between shadow-md shadow-[#C25224]/25 cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  <CreditCard className="w-4 h-4" />
-                  <span>Online Payment · ₹150 Pay Karein</span>
-                </span>
-                {showOnlineOptions ? (
-                  <ChevronUp className="w-4 h-4" />
-                ) : (
-                  <ChevronDown className="w-4 h-4" />
-                )}
-              </motion.button>
-
-              {showOnlineOptions && (
-                <div className="space-y-2.5 pt-1">
-                  <p className="text-[11px] font-medium text-[#9A3D17]">
-                    App chunein — direct us app mein ₹150 likha hua khulega aur payment hote hi auto-verify hoga:
-                  </p>
-
-                  {config?.razorpayEnabled && order?.orderId && (
-                    <motion.button
-                      type="button"
-                      whileTap={SQUASH_TAP}
-                      disabled={verifyingRzp}
-                      onClick={() => handleRazorpayPay("upi")}
-                      className="w-full h-11 rounded-xl bg-[#2C4A3E] hover:bg-[#233B31] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      {verifyingRzp ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-4 h-4" />
-                      )}
-                      <span>
-                        {verifyingRzp
-                          ? "Verifying Payment..."
-                          : "Instant Auto-Verify Pay ₹150 (All UPI Apps)"}
-                      </span>
-                    </motion.button>
+            {/* Optional Razorpay / UPI Deep Links */}
+            {(config?.razorpayEnabled || upiLinks) && (
+              <div className="rounded-2xl border border-[#E9C8B6] bg-[#FAF0EA] p-4 space-y-3">
+                <motion.button
+                  type="button"
+                  whileHover={ANTICIPATION_HOVER}
+                  whileTap={SQUASH_TAP}
+                  onClick={() => setShowOnlineOptions((prev) => !prev)}
+                  className="w-full h-11 px-4 rounded-xl bg-[#D94E1F] hover:bg-[#B83E14] text-white text-sm font-bold flex items-center justify-between shadow-sm cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <CreditCard className="w-4 h-4" />
+                    <span>Direct UPI App Se Pay Karein · ₹{selectedPlan.amountInr}</span>
+                  </span>
+                  {showOnlineOptions ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
                   )}
+                </motion.button>
 
-                  <div className="grid grid-cols-3 gap-2">
-                    {[
-                      {
-                        id: "gpay" as const,
-                        label: "GPay",
-                        sub: "Google Pay",
-                        href: upiLinks?.gpay,
-                        accent: "border-[#DCE2D9] bg-white text-[#2C4A3E] hover:bg-[#E8EFE9]",
-                      },
-                      {
-                        id: "phonepe" as const,
-                        label: "PhonePe",
-                        sub: "UPI App",
-                        href: upiLinks?.phonepe,
-                        accent: "border-[#DCE2D9] bg-white text-[#1E2E27] hover:bg-[#E8EFE9]",
-                      },
-                      {
-                        id: "paytm" as const,
-                        label: "Paytm",
-                        sub: "UPI Wallet",
-                        href: upiLinks?.paytm,
-                        accent: "border-[#DCE2D9] bg-white text-[#C25224] hover:bg-[#FAF0EA]",
-                      },
-                    ].map((appItem) =>
-                      isSafeUpiUri(appItem.href) ? (
-                        <motion.a
-                          key={appItem.id}
-                          whileTap={SQUASH_TAP}
-                          href={appItem.href}
-                          onClick={() => {
-                            setAwaitingAutoVerify(true);
-                            setNotice({
-                              type: "info",
-                              text: `${appItem.label} mein ₹150 Pay karein. Wapas aate hi verification automatically check hoga.`,
-                            });
-                          }}
-                          className={`rounded-xl border p-2.5 text-center flex flex-col items-center justify-center gap-0.5 shadow-xs ${appItem.accent}`}
-                        >
-                          <Smartphone className="w-4 h-4 mb-0.5" />
-                          <span className="text-xs font-bold">{appItem.label}</span>
-                          <span className="text-[10px] font-mono font-semibold">
-                            Pay ₹150
-                          </span>
-                        </motion.a>
-                      ) : (
-                        <motion.button
-                          key={appItem.id}
-                          type="button"
-                          whileTap={SQUASH_TAP}
-                          onClick={() => handleRazorpayPay(appItem.id)}
-                          className={`rounded-xl border p-2.5 text-center flex flex-col items-center justify-center gap-0.5 shadow-xs cursor-pointer ${appItem.accent}`}
-                        >
-                          <Smartphone className="w-4 h-4 mb-0.5" />
-                          <span className="text-xs font-bold">{appItem.label}</span>
-                          <span className="text-[10px] font-mono font-semibold">
-                            Pay ₹150
-                          </span>
-                        </motion.button>
-                      )
+                {showOnlineOptions && (
+                  <div className="space-y-2.5 pt-1">
+                    {config?.razorpayEnabled && order?.orderId && (
+                      <motion.button
+                        type="button"
+                        whileTap={SQUASH_TAP}
+                        disabled={verifyingRzp}
+                        onClick={() => handleRazorpayPay("upi")}
+                        className="w-full h-11 rounded-xl bg-[#173B2D] hover:bg-[#0F2A20] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        {verifyingRzp ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-4 h-4" />
+                        )}
+                        <span>
+                          {verifyingRzp
+                            ? "Verifying Payment..."
+                            : `Instant Auto-Verify Pay ₹${selectedPlan.amountInr}`}
+                        </span>
+                      </motion.button>
+                    )}
+
+                    {upiLinks && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {[
+                          { id: "gpay" as const, label: "GPay", href: upiLinks.gpay },
+                          { id: "phonepe" as const, label: "PhonePe", href: upiLinks.phonepe },
+                          { id: "paytm" as const, label: "Paytm", href: upiLinks.paytm },
+                        ].map((appItem) =>
+                          isSafeUpiUri(appItem.href) ? (
+                            <a
+                              key={appItem.id}
+                              href={appItem.href}
+                              onClick={() => {
+                                setAwaitingAutoVerify(true);
+                                setNotice({
+                                  type: "info",
+                                  text: `${appItem.label} mein ₹${selectedPlan.amountInr} Pay karein. Wapas aate hi status auto-check hoga.`,
+                                });
+                              }}
+                              className="rounded-xl border border-[#DCE2D9] bg-white p-2.5 text-center flex flex-col items-center justify-center gap-0.5 shadow-xs text-[#173B2D] hover:bg-[#E8EFE9]"
+                            >
+                              <Smartphone className="w-4 h-4 mb-0.5" />
+                              <span className="text-xs font-bold">{appItem.label}</span>
+                              <span className="text-[10px] font-mono font-semibold">
+                                ₹{selectedPlan.amountInr}
+                              </span>
+                            </a>
+                          ) : null
+                        )}
+                      </div>
                     )}
                   </div>
+                )}
+              </div>
+            )}
 
-                  {isSafeUpiUri(upiLinks?.generic) && (
-                    <a
-                      href={upiLinks.generic}
-                      onClick={() => {
-                        setAwaitingAutoVerify(true);
-                        setNotice({
-                          type: "info",
-                          text: "UPI app mein ₹150 payment complete karein. App par wapas aate hi status check hoga.",
-                        });
-                      }}
-                      className="w-full h-10 rounded-xl border border-[#C6D4C8] bg-white hover:bg-[#E8EFE9] text-[#2C4A3E] text-xs font-semibold flex items-center justify-center gap-1.5"
-                    >
-                      <span>Open Any Other UPI App (₹150 Pre-filled)</span>
-                    </a>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* 3. UTR / Payment Confirmation & Auto Status Check */}
+            {/* 3. UTR Submission & Auto Confirmation Check */}
             <div className="rounded-2xl border border-[#DCE2D9] bg-white p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-[#1E2E27]">
-                  Payment Ho Gaya? Auto-Verify / UTR Check
+                  3. Payment Ho Gaya? UTR Daalein (Auto-Confirm &amp; Receipt)
                 </p>
                 <button
                   type="button"
                   onClick={() => checkSubscriptionStatus(false)}
                   disabled={checkingStatus}
-                  className="text-xs font-bold text-[#C25224] hover:underline flex items-center gap-1 cursor-pointer"
+                  className="text-xs font-bold text-[#D94E1F] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${checkingStatus ? "animate-spin" : ""}`}
                   />
-                  <span>Check Status</span>
+                  <span>Check</span>
                 </button>
               </div>
 
@@ -822,20 +1058,20 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   type="text"
                   value={utr}
                   onChange={(e) => setUtr(e.target.value.toUpperCase())}
-                  placeholder="12-digit UTR / Ref No."
+                  placeholder="12-digit UPI UTR / Ref No."
                   maxLength={24}
-                  className="flex-1 h-10 px-3 rounded-xl border border-[#DCE2D9] bg-[#FCFBF7] text-xs font-mono text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
+                  className="flex-1 h-10 px-3 rounded-xl border border-[#DCE2D9] bg-[#FCFBF7] text-xs font-mono text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#173B2D]"
                 />
                 <button
                   type="submit"
                   disabled={submittingUtr || !isOnline}
-                  className="h-10 px-3.5 rounded-xl bg-[#2C4A3E] hover:bg-[#233B31] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shrink-0"
+                  className="h-10 px-3.5 rounded-xl bg-[#173B2D] hover:bg-[#0F2A20] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shrink-0"
                 >
-                  {submittingUtr ? "Saving..." : "Submit UTR"}
+                  {submittingUtr ? "Saving..." : "Confirm Pay"}
                 </button>
               </form>
 
-              {/* Collapsible Owner Approval */}
+              {/* Collapsible Owner Quick Approval */}
               <div className="pt-1 border-t border-[#E6EBE2]">
                 <button
                   type="button"
@@ -843,7 +1079,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   className="text-[11px] font-semibold text-[#68736C] hover:text-[#1E2E27] flex items-center gap-1 cursor-pointer"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Owner Verification (Admin Passcode)</span>
+                  <span>Owner Instant Approval (Admin Passcode)</span>
                 </button>
 
                 {showOwnerVerify && (
@@ -864,9 +1100,9 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                     <button
                       type="submit"
                       disabled={ownerVerifying}
-                      className="h-9 px-3 rounded-lg bg-[#2C4A3E] hover:bg-[#233B31] text-white text-xs font-semibold cursor-pointer"
+                      className="h-9 px-3 rounded-lg bg-[#173B2D] hover:bg-[#0F2A20] text-white text-xs font-semibold cursor-pointer"
                     >
-                      {ownerVerifying ? "..." : "Approve Plan"}
+                      {ownerVerifying ? "..." : `Approve ₹${selectedPlan.amountInr}`}
                     </button>
                   </form>
                 )}

@@ -4,17 +4,23 @@ export type EntryType = "UDHAAR" | "JAMA";
 
 export type DateFilterMode = "today" | "yesterday" | "custom" | "all";
 
+export type SubscriptionPlanId = "2m" | "4m" | "6m" | "12m";
+
 export interface SubscriptionInfo {
+  planId?: SubscriptionPlanId;
   planName: string;
   amountInr: number;
+  planDays?: number;
   status: "FREE" | "ACTIVE" | "PENDING_VERIFICATION" | "EXPIRED";
   activatedAt?: string;
   expiresAt?: string;
   orderId?: string;
   paymentId?: string;
+  receiptNo?: string;
   pendingUtr?: string;
   pendingTxRef?: string;
-  verifiedBy?: "razorpay" | "webhook" | "owner";
+  pendingPlanId?: SubscriptionPlanId;
+  verifiedBy?: "razorpay" | "webhook" | "upi_webhook" | "owner";
 }
 
 export interface ShopProfile {

@@ -156,3 +156,107 @@ export async function downloadCustomerPdfStatement(params: {
 
   doc.save(`${customer.uniqueId}_${customer.name.replace(/\s+/g, "_")}_Ledger.pdf`);
 }
+
+export async function downloadSubscriptionReceiptPdf(params: {
+  shop: ShopProfile;
+  receiptNo: string;
+  planName: string;
+  amountInr: number;
+  paymentId: string;
+  activatedAt: string;
+  expiresAt: string;
+  verifiedBy?: string;
+}) {
+  const { jsPDF } = await import("jspdf");
+  const doc = new jsPDF({ unit: "pt", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  // Header band
+  doc.setFillColor(23, 59, 45);
+  doc.rect(0, 0, pageWidth, 96, "F");
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(20);
+  doc.text("BahiVoice Khata", 42, 40);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10.5);
+  doc.setTextColor(209, 250, 229);
+  doc.text("Official Subscription Payment Receipt", 42, 60);
+  doc.text(`Receipt No: ${params.receiptNo}`, 42, 76);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(12);
+  doc.setTextColor(167, 243, 208);
+  doc.text("PAID & VERIFIED", pageWidth - 42, 46, { align: "right" });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text(
+    `Date: ${new Date(params.activatedAt).toLocaleString("en-IN")}`,
+    pageWidth - 42,
+    66,
+    { align: "right" }
+  );
+
+  let y = 128;
+  doc.setDrawColor(185, 201, 188);
+  doc.setFillColor(248, 250, 247);
+  doc.roundedRect(42, y, pageWidth - 84, 245, 8, 8, "FD");
+
+  const rows: Array<[string, string]> = [
+    ["Shop Name", params.shop.shopName],
+    ["Shopkeeper", params.shop.shopkeeperName],
+    ["Registered Mobile", `+91 ${params.shop.mobile}`],
+    ["Activated Pack", params.planName],
+    ["Amount Paid", `Rs. ${params.amountInr}`],
+    ["Transaction / UTR ID", params.paymentId || "Verified"],
+    [
+      "Activated On",
+      new Date(params.activatedAt).toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      }),
+    ],
+    [
+      "Valid Till",
+      new Date(params.expiresAt).toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      }),
+    ],
+    ["Status", "ACTIVE · Unlimited Entries"],
+  ];
+
+  y += 28;
+  for (const [label, value] of rows) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10.5);
+    doc.setTextColor(74, 85, 78);
+    doc.text(label, 60, y);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10.5);
+    doc.setTextColor(23, 59, 45);
+    doc.text(value, pageWidth - 60, y, { align: "right" });
+
+    doc.setDrawColor(226, 232, 224);
+    doc.line(60, y + 8, pageWidth - 60, y + 8);
+    y += 24;
+  }
+
+  y += 24;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    "Thank you for using BahiVoice Khata. This is a system-generated confirmation receipt.",
+    42,
+    y
+  );
+
+  doc.save(`BahiVoice_Receipt_${params.receiptNo}.pdf`);
+}

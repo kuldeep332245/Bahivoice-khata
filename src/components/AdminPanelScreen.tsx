@@ -47,6 +47,7 @@ interface AdminShopRow {
   transactionsCount: number;
   totalEntriesCreated: number;
   subscription: {
+    planId?: "2m" | "4m" | "6m" | "12m";
     planName: string;
     amountInr: number;
     status: "FREE" | "ACTIVE" | "PENDING_VERIFICATION" | "EXPIRED";
@@ -54,6 +55,7 @@ interface AdminShopRow {
     expiresAt?: string;
     pendingUtr?: string;
     pendingTxRef?: string;
+    pendingPlanId?: "2m" | "4m" | "6m" | "12m";
   };
   lastSyncedAt: string;
 }
@@ -108,6 +110,9 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [shopSearch, setShopSearch] = useState("");
   const [activatingMobile, setActivatingMobile] = useState<string | null>(null);
+  const [selectedPlanByMobile, setSelectedPlanByMobile] = useState<
+    Record<string, "2m" | "4m" | "6m" | "12m">
+  >({});
   const [adminNotice, setAdminNotice] = useState<string | null>(null);
 
   // GitHub Token / OAuth & Upload state (Admin-only, kept in React memory)
@@ -507,21 +512,31 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
     }
   }
 
-  async function handleActivateShopPlan(mobile: string, shopName: string) {
+  async function handleActivateShopPlan(
+    mobile: string,
+    shopName: string,
+    planId: "2m" | "4m" | "6m" | "12m"
+  ) {
     setAdminNotice(null);
     setActivatingMobile(mobile);
     try {
       const res = await fetch("/api/admin/verify-shop-plan", {
         method: "POST",
         headers: adminHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ mobile }),
+        body: JSON.stringify({ mobile, planId }),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         setAdminNotice(data.error || "Plan activate nahi ho paya.");
         return;
       }
-      setAdminNotice(`${shopName} (+91 ${mobile}) ka 2-Month ₹150 plan activate ho gaya!`);
+      const planLabels: Record<"2m" | "4m" | "6m" | "12m", string> = {
+        "2m": "2 Months (₹100)",
+        "4m": "4 Months (₹200)",
+        "6m": "6 Months (₹250)",
+        "12m": "1 Year (₹500)",
+      };
+      setAdminNotice(`${shopName} (+91 ${mobile}) ka ${planLabels[planId]} plan activate ho gaya!`);
       await loadAdminDashboard();
     } catch {
       setAdminNotice("Plan activate karte waqt network error aaya.");
@@ -1227,10 +1242,10 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
             <div className="px-5 py-4 border-b border-[#DCE2D9] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F4F7F4]">
               <div>
                 <h2 className="text-sm font-bold text-[#173B2D]">
-                  Registered Shops &amp; ₹150 Plans ({shops.length})
+                  Registered Shops &amp; Subscription Packs ({shops.length})
                 </h2>
                 <p className="text-[11px] text-[#4A554E]">
-                  Pending UTR payments aur free limit usage yahan se verify karein
+                  Pending UTR payments aur ₹100 / ₹200 / ₹250 / ₹500 packs yahan se verify karein
                 </p>
               </div>
               <div className="relative w-full sm:w-56">
@@ -1258,6 +1273,11 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                     new Date(s.subscription.expiresAt).getTime() > Date.now();
                   const isPending =
                     s.subscription.status === "PENDING_VERIFICATION";
+                  const chosenPlanId =
+                    selectedPlanByMobile[s.mobile] ||
+                    s.subscription.pendingPlanId ||
+                    s.subscription.planId ||
+                    "2m";
 
                   return (
                     <div
@@ -1281,9 +1301,9 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                             }`}
                           >
                             {isActive
-                              ? "PRO ACTIVE"
+                              ? `ACTIVE · ₹${s.subscription.amountInr}`
                               : isPending
-                              ? "UTR PENDING"
+                              ? `UTR PENDING · ₹${s.subscription.amountInr}`
                               : `${s.totalEntriesCreated}/100 FREE`}
                           </span>
                         </div>
@@ -1296,12 +1316,12 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                         </p>
                         {s.subscription.pendingUtr && (
                           <p className="text-[11px] font-mono font-bold text-[#D94E1F]">
-                            Submitted UTR: {s.subscription.pendingUtr}
+                            Submitted UTR: {s.subscription.pendingUtr} ({s.subscription.planName})
                           </p>
                         )}
                         {isActive && s.subscription.expiresAt && (
                           <p className="text-[11px] text-emerald-700 font-medium">
-                            Valid till{" "}
+                            {s.subscription.planName} · Valid till{" "}
                             {new Date(s.subscription.expiresAt).toLocaleDateString(
                               "en-IN"
                             )}
@@ -1309,26 +1329,44 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                         )}
                       </div>
 
-                      <motion.button
-                        type="button"
-                        whileTap={SQUASH_TAP}
-                        disabled={activatingMobile === s.mobile}
-                        onClick={() => handleActivateShopPlan(s.mobile, s.shopName)}
-                        className={`h-10 px-3.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60 ${
-                          isPending
-                            ? "bg-[#D94E1F] hover:bg-[#B83E14] text-white shadow-sm"
-                            : "bg-[#173B2D] hover:bg-[#0F2A20] text-white"
-                        }`}
-                      >
-                        {activatingMobile === s.mobile ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Crown className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {isActive ? "Extend +2 Mo" : "Activate 2 Mo (₹150)"}
-                        </span>
-                      </motion.button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          value={chosenPlanId}
+                          onChange={(e) =>
+                            setSelectedPlanByMobile((prev) => ({
+                              ...prev,
+                              [s.mobile]: e.target.value as "2m" | "4m" | "6m" | "12m",
+                            }))
+                          }
+                          aria-label="Select plan pack"
+                          className="h-10 px-2.5 rounded-xl border border-[#B9C9BC] bg-white text-xs font-semibold text-[#1E2E27]"
+                        >
+                          <option value="2m">2 Mo · ₹100</option>
+                          <option value="4m">4 Mo · ₹200</option>
+                          <option value="6m">6 Mo · ₹250</option>
+                          <option value="12m">1 Yr · ₹500</option>
+                        </select>
+                        <motion.button
+                          type="button"
+                          whileTap={SQUASH_TAP}
+                          disabled={activatingMobile === s.mobile}
+                          onClick={() =>
+                            handleActivateShopPlan(s.mobile, s.shopName, chosenPlanId)
+                          }
+                          className={`h-10 px-3.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60 ${
+                            isPending
+                              ? "bg-[#D94E1F] hover:bg-[#B83E14] text-white shadow-sm"
+                              : "bg-[#173B2D] hover:bg-[#0F2A20] text-white"
+                          }`}
+                        >
+                          {activatingMobile === s.mobile ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Crown className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isActive ? "Extend" : "Activate"}</span>
+                        </motion.button>
+                      </div>
                     </div>
                   );
                 })}
