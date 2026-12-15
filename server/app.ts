@@ -521,9 +521,18 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     },
   });
   app.use((req, res, next) => {
-    if (req.readableEnded && req.body !== undefined) {
-      next();
-      return;
+    if (req.body !== undefined) {
+      if (typeof req.body === "string" && req.body.trim().startsWith("{")) {
+        try {
+          req.body = JSON.parse(req.body);
+        } catch {
+          // leave as-is
+        }
+      }
+      if (req.readableEnded) {
+        next();
+        return;
+      }
     }
     jsonParser(req, res, next);
   });
@@ -754,7 +763,8 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
 
   // Auth: Request OTP (Wakit WhatsApp OTP, Fast2SMS, or Twilio + stateless HMAC OTP token)
   app.post("/api/auth/request-otp", async (req, res) => {
-    const mobile = normalizeMobile(req.body?.mobile);
+    try {
+      const mobile = normalizeMobile(req.body?.mobile);
     const mode = req.body?.mode === "register" ? "register" : "login";
     const hasLocalBackup = Boolean(req.body?.hasLocalBackup);
 
@@ -872,20 +882,29 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       maxAge: 5 * 60 * 1000,
     });
 
-    res.json({
-      ok: true,
-      mobile,
-      realSmsSent: true,
-      channel: "sms",
-      provider: smsResult.provider,
-      expiresInSeconds: 300,
-      otpToken,
-    });
+      res.json({
+        ok: true,
+        mobile,
+        realSmsSent: true,
+        channel: "sms",
+        provider: smsResult.provider,
+        expiresInSeconds: 300,
+        otpToken,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? `OTP request server error: ${err.message}`
+            : "Unexpected server error while sending OTP.",
+      });
+    }
   });
 
   // Auth: Verify OTP & Login or Register (supports Wakit WhatsApp OTP, local store, and stateless HMAC challenge)
   app.post("/api/auth/verify-otp", async (req, res) => {
-    const mobile = normalizeMobile(req.body?.mobile);
+    try {
+      const mobile = normalizeMobile(req.body?.mobile);
     const otp = String(req.body?.otp || "").trim();
     const mode = req.body?.mode === "register" ? "register" : "login";
 
@@ -1016,10 +1035,18 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       return;
     }
 
-    const cleaned = refreshShopSubscription(purgeExpiredRecycleBin(existing));
-    store.shops[mobile] = cleaned;
-    saveStore(store);
-    res.json({ ok: true, isNewUser: false, data: cleaned });
+      const cleaned = refreshShopSubscription(purgeExpiredRecycleBin(existing));
+      store.shops[mobile] = cleaned;
+      saveStore(store);
+      res.json({ ok: true, isNewUser: false, data: cleaned });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? `OTP verify server error: ${err.message}`
+            : "Unexpected server error while verifying OTP.",
+      });
+    }
   });
 
   // Cloud Backup / Sync GET
@@ -3010,7 +3037,6 @@ Rules:
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            base_tree: baseTreeSha,
             tree: treeEntries,
           }),
         }
@@ -3090,6 +3116,23 @@ Rules:
     });
     res.json({ ok: true });
   });
+
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      if (res.headersSent) return;
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Internal server error.",
+      });
+    }
+  );
 
   return app;
 }
