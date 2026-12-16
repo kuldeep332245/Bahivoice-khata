@@ -1687,7 +1687,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     }
   });
 
-  // Cloud Backup / Sync GET
+  // Cloud Backup / Sync GET (supports lightweight ?since=... diff check for instant background auto-refresh)
   app.get("/api/sync/:mobile", async (req, res) => {
     const mobile = normalizeMobile(req.params.mobile);
     await hydrateShopFromKv(mobile);
@@ -1706,7 +1706,30 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       store.shops[mobile] = cleaned;
       saveStore(store, mobile);
     }
-    res.json({ ok: true, data: cleaned });
+
+    const since = typeof req.query.since === "string" ? req.query.since : "";
+    const reqTx = Number(req.query.tx);
+    const reqCust = Number(req.query.cust);
+    const reqBin = Number(req.query.bin);
+    const reqSub = typeof req.query.sub === "string" ? req.query.sub : "";
+    const currentSub = cleaned.shop.subscription?.status || "FREE";
+
+    if (
+      since &&
+      cleaned.shop.lastSyncedAt === since &&
+      Number.isFinite(reqTx) &&
+      reqTx === cleaned.transactions.length &&
+      Number.isFinite(reqCust) &&
+      reqCust === cleaned.customers.length &&
+      Number.isFinite(reqBin) &&
+      reqBin === cleaned.recycleBin.length &&
+      (!reqSub || reqSub === currentSub)
+    ) {
+      res.json({ ok: true, unchanged: true });
+      return;
+    }
+
+    res.json({ ok: true, unchanged: false, data: cleaned });
   });
 
   // Cloud Backup / Sync POST (with server-authoritative quota & shop-identity preservation)

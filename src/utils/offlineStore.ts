@@ -302,3 +302,37 @@ export async function fetchCloudLedger(mobile: string): Promise<ShopLedgerState 
     return null;
   }
 }
+
+export async function fetchCloudLedgerIfChanged(
+  current: ShopLedgerState
+): Promise<ShopLedgerState | null> {
+  const mobile = current.shop.mobile;
+  if (!mobile || hasPendingSync(mobile)) return null;
+  try {
+    const qs = new URLSearchParams({
+      since: current.shop.lastSyncedAt || "",
+      tx: String(current.transactions.length),
+      cust: String(current.customers.length),
+      bin: String(current.recycleBin.length),
+      sub: current.shop.subscription?.status || "FREE",
+    });
+    const res = await fetch(
+      `/api/sync/${encodeURIComponent(mobile)}?${qs.toString()}`
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      ok: boolean;
+      unchanged?: boolean;
+      data?: ShopLedgerState;
+    };
+    if (!json.ok || json.unchanged || !json.data) {
+      return null;
+    }
+    if (hasPendingSync(mobile)) return null;
+    const merged = mergeLedgerStates(current, json.data);
+    saveLocalLedger(merged, false);
+    return merged;
+  } catch {
+    return null;
+  }
+}

@@ -21,53 +21,27 @@ import {
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { AtmosphericBackground } from "./components/AtmosphericBackground";
 import { AuthScreen } from "./components/AuthScreen";
+import { CustomerDetailScreen } from "./components/CustomerDetailScreen";
+import { DailySummaryModal } from "./components/DailySummaryModal";
+import { DashboardScreen } from "./components/DashboardScreen";
+import { DueCustomersModal } from "./components/DueCustomersModal";
+import { LanguageSelectorModal } from "./components/LanguageSelectorModal";
+import { ManualEntryModal } from "./components/ManualEntryModal";
+import {
+  EditShopProfileModal,
+  HamburgerMenuDrawer,
+  PersonalMessageModal,
+  RecycleBinModal,
+  SecurityBackupModal,
+  WhatsAppSettingsModal,
+} from "./components/MenuAndModals";
+import { NewCustomerModal } from "./components/NewCustomerModal";
 import { PinLockScreen } from "./components/PinLockScreen";
 import { SmartVoiceModal } from "./components/SmartVoiceModal";
+import { SubscriptionModal } from "./components/SubscriptionModal";
 
 const AdminPanelScreen = lazy(() =>
   import("./components/AdminPanelScreen").then((m) => ({ default: m.AdminPanelScreen }))
-);
-const CustomerDetailScreen = lazy(() =>
-  import("./components/CustomerDetailScreen").then((m) => ({ default: m.CustomerDetailScreen }))
-);
-const DailySummaryModal = lazy(() =>
-  import("./components/DailySummaryModal").then((m) => ({ default: m.DailySummaryModal }))
-);
-const DashboardScreen = lazy(() =>
-  import("./components/DashboardScreen").then((m) => ({ default: m.DashboardScreen }))
-);
-const DueCustomersModal = lazy(() =>
-  import("./components/DueCustomersModal").then((m) => ({ default: m.DueCustomersModal }))
-);
-const LanguageSelectorModal = lazy(() =>
-  import("./components/LanguageSelectorModal").then((m) => ({ default: m.LanguageSelectorModal }))
-);
-const EditShopProfileModal = lazy(() =>
-  import("./components/MenuAndModals").then((m) => ({ default: m.EditShopProfileModal }))
-);
-const HamburgerMenuDrawer = lazy(() =>
-  import("./components/MenuAndModals").then((m) => ({ default: m.HamburgerMenuDrawer }))
-);
-const PersonalMessageModal = lazy(() =>
-  import("./components/MenuAndModals").then((m) => ({ default: m.PersonalMessageModal }))
-);
-const RecycleBinModal = lazy(() =>
-  import("./components/MenuAndModals").then((m) => ({ default: m.RecycleBinModal }))
-);
-const SecurityBackupModal = lazy(() =>
-  import("./components/MenuAndModals").then((m) => ({ default: m.SecurityBackupModal }))
-);
-const WhatsAppSettingsModal = lazy(() =>
-  import("./components/MenuAndModals").then((m) => ({ default: m.WhatsAppSettingsModal }))
-);
-const NewCustomerModal = lazy(() =>
-  import("./components/NewCustomerModal").then((m) => ({ default: m.NewCustomerModal }))
-);
-const ManualEntryModal = lazy(() =>
-  import("./components/ManualEntryModal").then((m) => ({ default: m.ManualEntryModal }))
-);
-const SubscriptionModal = lazy(() =>
-  import("./components/SubscriptionModal").then((m) => ({ default: m.SubscriptionModal }))
 );
 import {
   Customer,
@@ -103,6 +77,7 @@ import {
 } from "./utils/motionPresets";
 import {
   fetchCloudLedger,
+  fetchCloudLedgerIfChanged,
   getActiveMobile,
   hasPendingSync,
   isSessionUnlocked,
@@ -141,8 +116,14 @@ export default function App() {
     return mobile ? loadLocalLedger(mobile) : null;
   });
   const ledgerEpochRef = useRef(0);
+  const latestLedgerRef = useRef<ShopLedgerState | null>(ledger);
+  latestLedgerRef.current = ledger;
+  const pollInFlightRef = useRef(false);
 
   const [unlocked, setUnlocked] = useState<boolean>(() => isSessionUnlocked());
+  const unlockedRef = useRef(unlocked);
+  unlockedRef.current = unlocked;
+  const [, setLiveClockMinute] = useState<number>(() => Math.floor(Date.now() / 60000));
   const [showOnboardingLang, setShowOnboardingLang] = useState(false);
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -424,6 +405,72 @@ export default function App() {
       document.removeEventListener("visibilitychange", refreshSubStatus);
     };
   }, [ledger, isOnline]);
+
+  // Silent 1-second background auto-refresh (syncs cloud changes & timestamps cleanly with zero UI flicker)
+  useEffect(() => {
+    if (!isOnline || isAdminRoute) return;
+
+    async function runBackgroundRefreshTick() {
+      // Keep relative timestamps & midnight date boundaries fresh automatically without unnecessary re-renders
+      const currentMinute = Math.floor(Date.now() / 60000);
+      setLiveClockMinute((prev) => (prev === currentMinute ? prev : currentMinute));
+
+      const current = latestLedgerRef.current;
+      if (!current || !unlockedRef.current || pollInFlightRef.current) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+
+      const mobile = current.shop.mobile;
+      if (!mobile) return;
+
+      pollInFlightRef.current = true;
+      const tickEpoch = ledgerEpochRef.current;
+      try {
+        if (hasPendingSync(mobile)) {
+          const res = await syncLedgerToCloud(current);
+          if (ledgerEpochRef.current !== tickEpoch) return;
+          if (res.synced && res.data) {
+            const latestNow = latestLedgerRef.current || current;
+            const merged = mergeLedgerStates(latestNow, res.data);
+            saveLocalLedger(merged, false);
+            setLedger(merged);
+            setPendingSync(false);
+          }
+        } else {
+          const updated = await fetchCloudLedgerIfChanged(current);
+          if (!updated || ledgerEpochRef.current !== tickEpoch || hasPendingSync(mobile)) {
+            return;
+          }
+          setLedger((prev) => {
+            const merged = prev ? mergeLedgerStates(prev, updated) : updated;
+            saveLocalLedger(merged, false);
+            return merged;
+          });
+        }
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    }
+
+    const intervalId = window.setInterval(() => {
+      void runBackgroundRefreshTick();
+    }, 1000);
+
+    function handleVisibilityFocus() {
+      if (document.visibilityState === "visible") {
+        void runBackgroundRefreshTick();
+      }
+    }
+    window.addEventListener("focus", handleVisibilityFocus);
+    document.addEventListener("visibilitychange", handleVisibilityFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", handleVisibilityFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityFocus);
+    };
+  }, [isOnline, isAdminRoute]);
 
   function commitLedgerChange(next: ShopLedgerState) {
     const myEpoch = ++ledgerEpochRef.current;
@@ -1381,24 +1428,22 @@ export default function App() {
     !isShopSubscriptionActive(ledger.shop) && totalEntriesUsed >= FREE_ENTRY_LIMIT;
 
   const subscriptionModalNode = (
-    <Suspense fallback={null}>
-      <AnimatePresence>
-        {showSubscriptionModal && (
-          <SubscriptionModal
-            shop={ledger.shop}
-            totalEntriesUsed={totalEntriesUsed}
-            limitReached={entryQuotaReached}
-            isOnline={isOnline}
-            onPlanUpdated={(updatedLedger) => {
-              saveLocalLedger(updatedLedger, false);
-              setLedger(updatedLedger);
-              setPendingSync(false);
-            }}
-            onClose={() => setShowSubscriptionModal(false)}
-          />
-        )}
-      </AnimatePresence>
-    </Suspense>
+    <AnimatePresence>
+      {showSubscriptionModal && (
+        <SubscriptionModal
+          shop={ledger.shop}
+          totalEntriesUsed={totalEntriesUsed}
+          limitReached={entryQuotaReached}
+          isOnline={isOnline}
+          onPlanUpdated={(updatedLedger) => {
+            saveLocalLedger(updatedLedger, false);
+            setLedger(updatedLedger);
+            setPendingSync(false);
+          }}
+          onClose={() => setShowSubscriptionModal(false)}
+        />
+      )}
+    </AnimatePresence>
   );
 
   const editCustomerModalNode = (
@@ -1564,22 +1609,20 @@ export default function App() {
   );
 
   const editEntryModalNode = (
-    <Suspense fallback={null}>
-      <AnimatePresence>
-        {editingEntry && (
-          <ManualEntryModal
-            language={language}
-            customer={editingEntry.customer}
-            editingTransaction={editingEntry.tx}
-            onSave={(payload) => {
-              handleSaveManualEntry(editingEntry.customer, payload);
-              setEditingEntry(null);
-            }}
-            onClose={() => setEditingEntry(null)}
-          />
-        )}
-      </AnimatePresence>
-    </Suspense>
+    <AnimatePresence>
+      {editingEntry && (
+        <ManualEntryModal
+          language={language}
+          customer={editingEntry.customer}
+          editingTransaction={editingEntry.tx}
+          onSave={(payload) => {
+            handleSaveManualEntry(editingEntry.customer, payload);
+            setEditingEntry(null);
+          }}
+          onClose={() => setEditingEntry(null)}
+        />
+      )}
+    </AnimatePresence>
   );
 
   const deleteEntryModalNode = (
@@ -1648,48 +1691,46 @@ export default function App() {
     return (
       <MotionConfig reducedMotion="user">
         <AtmosphericBackground />
-        <Suspense fallback={null}>
-          <CustomerDetailScreen
-            shop={ledger.shop}
-            language={language}
-            customer={selectedCustomer}
-            transactions={ledger.transactions}
-            templates={ledger.templates}
-            entryQuotaReached={entryQuotaReached}
-            onRequireSubscription={() => setShowSubscriptionModal(true)}
-            onBack={() => {
-              setEditingCustomer(null);
-              setDeletingCustomer(null);
-              setEditingEntry(null);
-              setDeletingEntry(null);
-              setSelectedCustomerId(null);
-            }}
-            onSaveManualEntry={(payload) =>
-              handleSaveManualEntry(selectedCustomer, payload)
-            }
-            onDeleteTransaction={(tx) =>
-              setDeletingEntry({ customer: selectedCustomer, tx })
-            }
-            onEditCustomer={openEditCustomerModal}
-            onToggleBlockCustomer={handleToggleBlockCustomer}
-            onDeleteCustomer={(cust) => setDeletingCustomer(cust)}
-            onTriggerWhatsApp={({ customer, message, kind }) => {
-              const bal = Math.max(
-                0,
-                customerBalanceMap.get(customer.id) || 0
-              );
-              triggerWhatsAppReceipt({
-                shopState: ledger,
-                customer,
-                kind,
-                amount: bal,
-                oldBalance: bal,
-                newBalance: bal,
-                customMessage: message,
-              });
-            }}
-          />
-        </Suspense>
+        <CustomerDetailScreen
+          shop={ledger.shop}
+          language={language}
+          customer={selectedCustomer}
+          transactions={ledger.transactions}
+          templates={ledger.templates}
+          entryQuotaReached={entryQuotaReached}
+          onRequireSubscription={() => setShowSubscriptionModal(true)}
+          onBack={() => {
+            setEditingCustomer(null);
+            setDeletingCustomer(null);
+            setEditingEntry(null);
+            setDeletingEntry(null);
+            setSelectedCustomerId(null);
+          }}
+          onSaveManualEntry={(payload) =>
+            handleSaveManualEntry(selectedCustomer, payload)
+          }
+          onDeleteTransaction={(tx) =>
+            setDeletingEntry({ customer: selectedCustomer, tx })
+          }
+          onEditCustomer={openEditCustomerModal}
+          onToggleBlockCustomer={handleToggleBlockCustomer}
+          onDeleteCustomer={(cust) => setDeletingCustomer(cust)}
+          onTriggerWhatsApp={({ customer, message, kind }) => {
+            const bal = Math.max(
+              0,
+              customerBalanceMap.get(customer.id) || 0
+            );
+            triggerWhatsAppReceipt({
+              shopState: ledger,
+              customer,
+              kind,
+              amount: bal,
+              oldBalance: bal,
+              newBalance: bal,
+              customMessage: message,
+            });
+          }}
+        />
 
         <AnimatePresence>
           {receiptBanner && (
@@ -1787,25 +1828,23 @@ export default function App() {
     return (
       <MotionConfig reducedMotion="user">
         <AtmosphericBackground />
-        <Suspense fallback={null}>
-          <DashboardScreen
-            shop={ledger.shop}
-            language={language}
-            customers={ledger.customers}
-            transactions={ledger.transactions}
-            reminderTemplate={ledger.templates.reminder}
-            isOnline={isOnline}
-            onSyncNow={async () => {
-              const res = await syncLedgerToCloud(ledger);
-              if (res.synced && res.data) {
-                setLedger(res.data);
-                setPendingSync(false);
-              }
-            }}
-            onSelectCustomer={(cid) => setSelectedCustomerId(cid)}
-            onBack={() => setShowDashboard(false)}
-          />
-        </Suspense>
+        <DashboardScreen
+          shop={ledger.shop}
+          language={language}
+          customers={ledger.customers}
+          transactions={ledger.transactions}
+          reminderTemplate={ledger.templates.reminder}
+          isOnline={isOnline}
+          onSyncNow={async () => {
+            const res = await syncLedgerToCloud(ledger);
+            if (res.synced && res.data) {
+              setLedger(res.data);
+              setPendingSync(false);
+            }
+          }}
+          onSelectCustomer={(cid) => setSelectedCustomerId(cid)}
+          onBack={() => setShowDashboard(false)}
+        />
         {tenKAlertModal}
         {subscriptionModalNode}
       </MotionConfig>
@@ -2594,7 +2633,6 @@ export default function App() {
       </nav>
 
       {/* Modals & Drawers */}
-      <Suspense fallback={null}>
       <AnimatePresence>
         {showMenu && (
           <HamburgerMenuDrawer
@@ -2772,7 +2810,6 @@ export default function App() {
           />
         )}
       </AnimatePresence>
-      </Suspense>
 
       {tenKAlertModal}
       {subscriptionModalNode}
