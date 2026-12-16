@@ -181,6 +181,7 @@ export interface ShopDataRecord {
     senderNumber: string;
     autoSendOnEntry: boolean;
     webhookUrl: string;
+    deliveryChannel?: "whatsapp_then_sms" | "sms_only" | "whatsapp_only";
   };
 }
 
@@ -192,6 +193,7 @@ interface StoreShape {
   >;
   pendingPayments?: Record<string, PendingPaymentRecord>;
   ownerAdminHash?: string;
+  globalWhatsappWebhookUrl?: string;
 }
 
 const DEFAULT_TEMPLATES = {
@@ -329,6 +331,7 @@ function createSeedShop(): ShopDataRecord {
       senderNumber: "9876543210",
       autoSendOnEntry: true,
       webhookUrl: "",
+      deliveryChannel: "sms_only",
     },
   };
 }
@@ -1119,6 +1122,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
           senderNumber: mobile,
           autoSendOnEntry: true,
           webhookUrl: "",
+          deliveryChannel: "sms_only",
         },
       };
 
@@ -1741,101 +1745,75 @@ Rules:
 
   function getWhatsAppGatewayStatus(customWebhookUrl?: string): {
     configured: boolean;
-    provider: "meta_cloud" | "twilio_whatsapp" | "webhook" | null;
+    provider: "meta_cloud" | "twilio_whatsapp" | "webhook" | "twilio_sms" | "fast2sms" | null;
+    whatsappConfigured: boolean;
+    whatsappProvider: "meta_cloud" | "twilio_whatsapp" | "webhook" | null;
+    smsConfigured: boolean;
+    smsProvider: "twilio_sms" | "fast2sms" | null;
   } {
-    if (
+    const store = ensureStore();
+    let whatsappProvider: "meta_cloud" | "twilio_whatsapp" | "webhook" | null = null;
+    const hook = (
+      customWebhookUrl ||
+      store.globalWhatsappWebhookUrl ||
+      process.env.WHATSAPP_WEBHOOK_URL ||
+      ""
+    ).trim();
+    if (/^https?:\/\//i.test(hook)) {
+      whatsappProvider = "webhook";
+    } else if (
       process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() &&
       process.env.WHATSAPP_PHONE_NUMBER_ID?.trim()
     ) {
-      return { configured: true, provider: "meta_cloud" };
-    }
-    if (
+      whatsappProvider = "meta_cloud";
+    } else if (
       process.env.TWILIO_ACCOUNT_SID?.trim() &&
       process.env.TWILIO_AUTH_TOKEN?.trim() &&
       process.env.TWILIO_WHATSAPP_FROM?.trim()
     ) {
-      return { configured: true, provider: "twilio_whatsapp" };
-    }
-    const hook = (customWebhookUrl || process.env.WHATSAPP_WEBHOOK_URL || "").trim();
-    if (/^https?:\/\//i.test(hook)) {
-      return { configured: true, provider: "webhook" };
-    }
-    return { configured: false, provider: null };
-  }
-
-  app.get("/api/whatsapp/status", (_req, res) => {
-    const status = getWhatsAppGatewayStatus();
-    res.json({ ok: true, ...status });
-  });
-
-  // Automatic WhatsApp Dispatch
-  app.post("/api/whatsapp/send", async (req, res) => {
-    const { mobile, message, webhookUrl, senderNumber } = req.body as {
-      mobile?: string;
-      message?: string;
-      webhookUrl?: string;
-      senderNumber?: string;
-    };
-
-    const cleanMobile = normalizeMobile(mobile || "");
-    const cleanMessage = String(message || "").trim();
-
-    if (cleanMobile.length !== 10 || !cleanMessage) {
-      res.status(400).json({ error: "Valid 10-digit customer mobile and message are required." });
-      return;
+      whatsappProvider = "twilio_whatsapp";
     }
 
-    const waUrl = `https://wa.me/91${cleanMobile}?text=${encodeURIComponent(cleanMessage)}`;
-    let failureReason: string | undefined;
-
-    const waToken = process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim();
-    const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
-    if (waToken && waPhoneId) {
-      try {
-        const metaRes = await fetch(
-          `https://graph.facebook.com/v21.0/${waPhoneId}/messages`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${waToken}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              messaging_product: "whatsapp",
-              recipient_type: "individual",
-              to: `91${cleanMobile}`,
-              type: "text",
-              text: { preview_url: false, body: cleanMessage },
-            }),
-            signal: AbortSignal.timeout(8000),
-          }
-        );
-        if (metaRes.ok) {
-          res.json({ ok: true, mode: "api", autoSent: true, provider: "meta_cloud", waUrl });
-          return;
-        }
-        const errBody = (await metaRes.json().catch(() => ({}))) as {
-          error?: { message?: string };
-        };
-        failureReason = errBody.error?.message || `Meta WhatsApp API error (${metaRes.status})`;
-      } catch (err: unknown) {
-        failureReason = err instanceof Error ? err.message : "Meta WhatsApp API network error";
+    let smsProvider: "twilio_sms" | "fast2sms" | null = null;
+    if (
+      process.env.TWILIO_ACCOUNT_SID?.trim() &&
+      process.env.TWILIO_AUTH_TOKEN?.trim() &&
+      process.env.TWILIO_FROM_NUMBER?.trim()
+    ) {
+      smsProvider = "twilio_sms";
+    } else {
+      const f2s = process.env.FAST2SMS_API_KEY?.trim();
+      if (f2s && !/^wk_(live|test)_/i.test(f2s)) {
+        smsProvider = "fast2sms";
       }
     }
 
+    const whatsappConfigured = whatsappProvider !== null;
+    const smsConfigured = smsProvider !== null;
+    return {
+      configured: whatsappConfigured || smsConfigured,
+      provider: whatsappProvider || smsProvider,
+      whatsappConfigured,
+      whatsappProvider,
+      smsConfigured,
+      smsProvider,
+    };
+  }
+
+  async function sendTransactionalSms(
+    cleanMobile: string,
+    messageText: string
+  ): Promise<{ sent: boolean; provider?: "twilio_sms" | "fast2sms"; error?: string }> {
     const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
     const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
-    const twilioWaFrom = process.env.TWILIO_WHATSAPP_FROM?.trim();
-    if (twilioSid && twilioToken && twilioWaFrom) {
+    const twilioFrom = process.env.TWILIO_FROM_NUMBER?.trim();
+    if (twilioSid && twilioToken && twilioFrom) {
       try {
         const auth = Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
-        const fromNormalized = twilioWaFrom.startsWith("whatsapp:")
-          ? twilioWaFrom
-          : `whatsapp:${twilioWaFrom}`;
         const body = new URLSearchParams({
-          To: `whatsapp:+91${cleanMobile}`,
-          From: fromNormalized,
-          Body: cleanMessage,
+          To: `+91${cleanMobile}`,
+          From: twilioFrom,
+          Body: messageText,
         });
         const twRes = await fetch(
           `https://api.twilio.com/2010-04-01/Accounts/${twilioSid}/Messages.json`,
@@ -1850,56 +1828,319 @@ Rules:
           }
         );
         if (twRes.ok) {
-          res.json({ ok: true, mode: "api", autoSent: true, provider: "twilio_whatsapp", waUrl });
-          return;
+          return { sent: true, provider: "twilio_sms" };
         }
         const twErr = (await twRes.json().catch(() => ({}))) as { message?: string };
-        failureReason = twErr.message || `Twilio WhatsApp error (${twRes.status})`;
+        return {
+          sent: false,
+          provider: "twilio_sms",
+          error: twErr.message || `Twilio SMS error (${twRes.status})`,
+        };
       } catch (err: unknown) {
-        failureReason = err instanceof Error ? err.message : "Twilio WhatsApp network error";
+        return {
+          sent: false,
+          provider: "twilio_sms",
+          error: err instanceof Error ? err.message : "Twilio SMS network error",
+        };
       }
     }
 
-    const effectiveWebhook = (webhookUrl || process.env.WHATSAPP_WEBHOOK_URL || "").trim();
-    if (/^https?:\/\//i.test(effectiveWebhook)) {
+    const fast2SmsKey = process.env.FAST2SMS_API_KEY?.trim();
+    if (fast2SmsKey && !/^wk_(live|test)_/i.test(fast2SmsKey)) {
       try {
-        const hookRes = await fetch(effectiveWebhook, {
+        const compactSms = messageText.replace(/\*/g, "").replace(/\s+/g, " ").trim();
+        const hasUnicode = /[^\x20-\x7E]/.test(compactSms);
+        const resp = await fetch("https://www.fast2sms.com/dev/bulkV2", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            authorization: fast2SmsKey,
+            "Content-Type": "application/json",
+          },
           body: JSON.stringify({
-            to: cleanMobile,
-            phoneWithCountryCode: `91${cleanMobile}`,
-            from: normalizeMobile(senderNumber || ""),
-            message: cleanMessage,
-            sentAt: new Date().toISOString(),
+            route: "q",
+            message: compactSms.slice(0, 450),
+            language: hasUnicode ? "unicode" : "english",
+            numbers: cleanMobile,
           }),
           signal: AbortSignal.timeout(8000),
         });
-        if (hookRes.ok) {
-          res.json({
-            ok: true,
-            mode: "webhook",
-            autoSent: true,
-            provider: "webhook",
-            status: hookRes.status,
-            waUrl,
-          });
-          return;
+        const data = (await resp.json().catch(() => ({}))) as {
+          return?: boolean;
+          message?: string | string[];
+        };
+        if (resp.ok && data.return !== false) {
+          return { sent: true, provider: "fast2sms" };
         }
-        failureReason = `Webhook returned status ${hookRes.status}`;
+        const msg = Array.isArray(data.message)
+          ? data.message.join(", ")
+          : data.message || `Fast2SMS error (${resp.status})`;
+        return { sent: false, provider: "fast2sms", error: msg };
       } catch (err: unknown) {
-        failureReason = err instanceof Error ? err.message : "Webhook delivery failed";
-        console.warn("Webhook delivery failed, falling back to WhatsApp link:", err);
+        return {
+          sent: false,
+          provider: "fast2sms",
+          error: err instanceof Error ? err.message : "Fast2SMS network error",
+        };
       }
     }
 
-    res.json({
+    return { sent: false };
+  }
+
+  async function dispatchAutoMessage(params: {
+    cleanMobile: string;
+    cleanMessage: string;
+    webhookUrl?: string;
+    cleanSender?: string;
+    shopName?: string;
+    channelMode?: "whatsapp_then_sms" | "sms_only" | "whatsapp_only";
+  }) {
+    const { cleanMobile, cleanMessage, webhookUrl, cleanSender = "", shopName = "" } = params;
+    const effectiveMode =
+      params.channelMode === "whatsapp_then_sms" ||
+      params.channelMode === "whatsapp_only" ||
+      params.channelMode === "sms_only"
+        ? params.channelMode
+        : "sms_only";
+    const waUrl = `https://wa.me/91${cleanMobile}?text=${encodeURIComponent(cleanMessage)}`;
+    const senderFooter =
+      cleanSender && !cleanMessage.includes(cleanSender)
+        ? `\nShop Mob: +91 ${cleanSender}`
+        : "";
+    const messageWithShopMob = `${cleanMessage}${senderFooter}`;
+    const smsPlainText = messageWithShopMob.replace(/\*/g, "").trim();
+    const smsUrl = `sms:+91${cleanMobile}?body=${encodeURIComponent(smsPlainText)}`;
+    let failureReason: string | undefined;
+
+    if (effectiveMode !== "sms_only") {
+      // 1. Per-shop or Owner Global WhatsApp Webhook Bridge
+      const store = ensureStore();
+      const effectiveWebhook = (
+        webhookUrl ||
+        store.globalWhatsappWebhookUrl ||
+        process.env.WHATSAPP_WEBHOOK_URL ||
+        ""
+      ).trim();
+      if (/^https?:\/\//i.test(effectiveWebhook)) {
+        const waBodyText = webhookUrl?.trim() ? cleanMessage : messageWithShopMob;
+        try {
+          const parsedHook = new URL(effectiveWebhook);
+          const hostLower = parsedHook.hostname.toLowerCase();
+          let payloadBody: Record<string, unknown>;
+
+          if (hostLower.includes("ultramsg.com")) {
+            const hookToken = parsedHook.searchParams.get("token") || "";
+            payloadBody = {
+              ...(hookToken ? { token: hookToken } : {}),
+              to: `+91${cleanMobile}`,
+              body: waBodyText,
+            };
+          } else if (hostLower.includes("green-api.com")) {
+            payloadBody = {
+              chatId: `91${cleanMobile}@c.us`,
+              message: waBodyText,
+            };
+          } else {
+            payloadBody = {
+              to: cleanMobile,
+              phoneWithCountryCode: `91${cleanMobile}`,
+              from: cleanSender,
+              shopName: String(shopName || "").trim(),
+              message: waBodyText,
+              body: waBodyText,
+              text: waBodyText,
+              channel: "whatsapp",
+              sentAt: new Date().toISOString(),
+            };
+          }
+
+          const hookRes = await fetch(effectiveWebhook, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payloadBody),
+            signal: AbortSignal.timeout(8000),
+          });
+          const hookJson = (await hookRes.json().catch(() => null)) as {
+            error?: string | { message?: string };
+            sent?: string | boolean;
+            message?: string;
+          } | null;
+          const hookHasError =
+            Boolean(hookJson?.error) || hookJson?.sent === "false" || hookJson?.sent === false;
+          if (hookRes.ok && !hookHasError) {
+            return {
+              ok: true,
+              mode: "webhook" as const,
+              channel: "whatsapp" as const,
+              autoSent: true,
+              provider: "webhook",
+              status: hookRes.status,
+              waUrl,
+              smsUrl,
+            };
+          }
+          const errDetail =
+            typeof hookJson?.error === "string"
+              ? hookJson.error
+              : hookJson?.error?.message || hookJson?.message;
+          failureReason = errDetail || `Webhook returned status ${hookRes.status}`;
+        } catch (err: unknown) {
+          failureReason = err instanceof Error ? err.message : "Webhook delivery failed";
+        }
+      }
+
+      // 2. Meta WhatsApp Business Cloud API
+      const waToken = process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim();
+      const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+      if (waToken && waPhoneId) {
+        try {
+          const metaRes = await fetch(
+            `https://graph.facebook.com/v21.0/${waPhoneId}/messages`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${waToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                messaging_product: "whatsapp",
+                recipient_type: "individual",
+                to: `91${cleanMobile}`,
+                type: "text",
+                text: { preview_url: false, body: messageWithShopMob },
+              }),
+              signal: AbortSignal.timeout(8000),
+            }
+          );
+          if (metaRes.ok) {
+            return {
+              ok: true,
+              mode: "api" as const,
+              channel: "whatsapp" as const,
+              autoSent: true,
+              provider: "meta_cloud",
+              waUrl,
+              smsUrl,
+            };
+          }
+          const errBody = (await metaRes.json().catch(() => ({}))) as {
+            error?: { message?: string };
+          };
+          failureReason = errBody.error?.message || `Meta WhatsApp API error (${metaRes.status})`;
+        } catch (err: unknown) {
+          failureReason = err instanceof Error ? err.message : "Meta WhatsApp API network error";
+        }
+      }
+
+      // 3. Twilio WhatsApp
+      const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
+      const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+      const twilioWaFrom = process.env.TWILIO_WHATSAPP_FROM?.trim();
+      if (twilioSid && twilioToken && twilioWaFrom) {
+        try {
+          const auth = Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
+          const fromNormalized = twilioWaFrom.startsWith("whatsapp:")
+            ? twilioWaFrom
+            : `whatsapp:${twilioWaFrom}`;
+          const body = new URLSearchParams({
+            To: `whatsapp:+91${cleanMobile}`,
+            From: fromNormalized,
+            Body: messageWithShopMob,
+          });
+          const twRes = await fetch(
+            `https://api.twilio.com/2010-04-01/Accounts/${twilioSid}/Messages.json`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Basic ${auth}`,
+                "Content-Type": "application/x-www-form-urlencoded",
+              },
+              body: body.toString(),
+              signal: AbortSignal.timeout(8000),
+            }
+          );
+          if (twRes.ok) {
+            return {
+              ok: true,
+              mode: "api" as const,
+              channel: "whatsapp" as const,
+              autoSent: true,
+              provider: "twilio_whatsapp",
+              waUrl,
+              smsUrl,
+            };
+          }
+          const twErr = (await twRes.json().catch(() => ({}))) as { message?: string };
+          failureReason = twErr.message || `Twilio WhatsApp error (${twRes.status})`;
+        } catch (err: unknown) {
+          failureReason = err instanceof Error ? err.message : "Twilio WhatsApp network error";
+        }
+      }
+    }
+
+    // 4. Automatic Text SMS Fallback / Default SMS Dispatch
+    if (effectiveMode !== "whatsapp_only") {
+      const smsRes = await sendTransactionalSms(cleanMobile, messageWithShopMob);
+      if (smsRes.sent) {
+        return {
+          ok: true,
+          mode: "sms" as const,
+          channel: "sms" as const,
+          autoSent: true,
+          provider: smsRes.provider,
+          waUrl,
+          smsUrl,
+        };
+      }
+      if (smsRes.error) {
+        failureReason = smsRes.error;
+      }
+    }
+
+    return {
       ok: true,
-      mode: "link",
+      mode: "link" as const,
       autoSent: false,
       warning: failureReason,
       waUrl,
+      smsUrl,
+    };
+  }
+
+  app.get("/api/whatsapp/status", (_req, res) => {
+    const status = getWhatsAppGatewayStatus();
+    res.json({ ok: true, ...status });
+  });
+
+  // Automatic WhatsApp + Text SMS Dispatch
+  app.post("/api/whatsapp/send", async (req, res) => {
+    const { mobile, message, webhookUrl, senderNumber, shopName, channelMode } = req.body as {
+      mobile?: string;
+      message?: string;
+      webhookUrl?: string;
+      senderNumber?: string;
+      shopName?: string;
+      channelMode?: "whatsapp_then_sms" | "sms_only" | "whatsapp_only";
+    };
+
+    const cleanMobile = normalizeMobile(mobile || "");
+    const cleanSender = normalizeMobile(senderNumber || "");
+    const cleanMessage = String(message || "").trim();
+
+    if (cleanMobile.length !== 10 || !cleanMessage) {
+      res.status(400).json({ error: "Valid 10-digit customer mobile and message are required." });
+      return;
+    }
+
+    const result = await dispatchAutoMessage({
+      cleanMobile,
+      cleanMessage,
+      webhookUrl,
+      cleanSender,
+      shopName,
+      channelMode,
     });
+    res.json(result);
   });
 
   function getOwnerBankDetails() {
@@ -1995,6 +2236,7 @@ Rules:
           senderNumber: mobile,
           autoSendOnEntry: true,
           webhookUrl: "",
+          deliveryChannel: "sms_only",
         },
       };
       store.shops[mobile] = restored;
@@ -2656,7 +2898,77 @@ Rules:
       ).length,
     };
 
-    res.json({ ok: true, stats, shops });
+    res.json({
+      ok: true,
+      stats,
+      shops,
+      messagingStatus: getWhatsAppGatewayStatus(),
+      globalWhatsappWebhookUrl: store.globalWhatsappWebhookUrl || "",
+    });
+  });
+
+  app.post("/api/admin/messaging-config", (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const rawUrl = String(req.body?.globalWhatsappWebhookUrl || "").trim();
+    if (rawUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        res.status(400).json({ error: "Please enter a valid https:// WhatsApp Webhook URL." });
+        return;
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        res.status(400).json({ error: "Webhook URL must start with https:// or http://." });
+        return;
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host === "::1" ||
+        host.startsWith("169.254.") ||
+        host.startsWith("10.") ||
+        host.startsWith("192.168.")
+      ) {
+        res.status(400).json({ error: "Private or localhost webhook URLs are not allowed." });
+        return;
+      }
+    }
+
+    const store = ensureStore();
+    store.globalWhatsappWebhookUrl = rawUrl || undefined;
+    saveStore(store);
+
+    res.json({
+      ok: true,
+      globalWhatsappWebhookUrl: store.globalWhatsappWebhookUrl || "",
+      messagingStatus: getWhatsAppGatewayStatus(),
+    });
+  });
+
+  app.post("/api/admin/messaging-test", async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const cleanMobile = normalizeMobile(req.body?.mobile || "");
+    if (cleanMobile.length !== 10) {
+      res.status(400).json({ error: "Please enter a valid 10-digit test mobile number." });
+      return;
+    }
+
+    const testMessage =
+      "🙏 *BahiVoice Khata Test*\nAapke shopkeepers ke liye silent Auto WhatsApp / Text SMS gateway active hai.\nShop Mob: +91 9876543210";
+    const result = await dispatchAutoMessage({
+      cleanMobile,
+      cleanMessage: testMessage,
+      cleanSender: "9876543210",
+      shopName: "BahiVoice Khata",
+      channelMode: "whatsapp_then_sms",
+    });
+
+    res.json({
+      ...result,
+      messagingStatus: getWhatsAppGatewayStatus(),
+    });
   });
 
   app.post("/api/admin/verify-shop-plan", (req, res) => {

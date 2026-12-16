@@ -14,8 +14,10 @@ import {
   Loader2,
   Lock,
   LogOut,
+  MessageSquare,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   Store,
   UploadCloud,
@@ -58,6 +60,15 @@ interface AdminShopRow {
     pendingPlanId?: "2m" | "4m" | "6m" | "12m";
   };
   lastSyncedAt: string;
+}
+
+interface AdminMessagingStatus {
+  configured: boolean;
+  provider: string | null;
+  whatsappConfigured: boolean;
+  whatsappProvider: string | null;
+  smsConfigured: boolean;
+  smsProvider: string | null;
 }
 
 interface GitHubUser {
@@ -140,6 +151,17 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
   const [copiedCallback, setCopiedCallback] = useState(false);
 
   const [downloadingZip, setDownloadingZip] = useState(false);
+
+  // Owner Global WhatsApp & Text SMS Gateway state
+  const [messagingStatus, setMessagingStatus] = useState<AdminMessagingStatus | null>(null);
+  const [globalWebhookInput, setGlobalWebhookInput] = useState("");
+  const [savingGlobalWebhook, setSavingGlobalWebhook] = useState(false);
+  const [testMobileInput, setTestMobileInput] = useState("");
+  const [sendingTestMsg, setSendingTestMsg] = useState(false);
+  const [messagingFeedback, setMessagingFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   const clientCallbackUrl =
     serverCallbackUrl || `${window.location.origin}/auth/github/callback`;
@@ -242,9 +264,17 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         const ov = (await ovRes.json()) as {
           stats: AdminStats;
           shops: AdminShopRow[];
+          messagingStatus?: AdminMessagingStatus;
+          globalWhatsappWebhookUrl?: string;
         };
         setStats(ov.stats);
         setShops(ov.shops || []);
+        if (ov.messagingStatus) {
+          setMessagingStatus(ov.messagingStatus);
+        }
+        if (typeof ov.globalWhatsappWebhookUrl === "string") {
+          setGlobalWebhookInput(ov.globalWhatsappWebhookUrl);
+        }
       }
 
       if (cfgRes.ok) {
@@ -579,6 +609,108 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
     }
   }
 
+  async function handleSaveGlobalWebhook(clearUrl = false) {
+    setMessagingFeedback(null);
+    setSavingGlobalWebhook(true);
+    const nextUrl = clearUrl ? "" : globalWebhookInput.trim();
+    try {
+      const res = await fetch("/api/admin/messaging-config", {
+        method: "POST",
+        headers: adminHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ globalWhatsappWebhookUrl: nextUrl }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        globalWhatsappWebhookUrl?: string;
+        messagingStatus?: AdminMessagingStatus;
+      };
+      if (!res.ok) {
+        setMessagingFeedback({
+          ok: false,
+          text: data.error || "Global WhatsApp gateway save nahi ho paya.",
+        });
+        return;
+      }
+      setGlobalWebhookInput(data.globalWhatsappWebhookUrl || "");
+      if (data.messagingStatus) {
+        setMessagingStatus(data.messagingStatus);
+      }
+      setMessagingFeedback({
+        ok: true,
+        text: clearUrl
+          ? "Owner WhatsApp Bridge URL hata diya gaya."
+          : "Global WhatsApp Bridge save ho gaya! Ab sabhi dukandaron ke liye auto-send chalega.",
+      });
+    } catch {
+      setMessagingFeedback({
+        ok: false,
+        text: "Server se connect karte waqt network error aaya.",
+      });
+    } finally {
+      setSavingGlobalWebhook(false);
+    }
+  }
+
+  async function handleSendAdminTestMessage() {
+    const clean = testMobileInput.replace(/\D/g, "").slice(-10);
+    if (clean.length !== 10) {
+      setMessagingFeedback({
+        ok: false,
+        text: "Test bhejne ke liye sahi 10-digit mobile number dalein.",
+      });
+      return;
+    }
+    setMessagingFeedback(null);
+    setSendingTestMsg(true);
+    try {
+      const res = await fetch("/api/admin/messaging-test", {
+        method: "POST",
+        headers: adminHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ mobile: clean }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        autoSent?: boolean;
+        channel?: "whatsapp" | "sms";
+        provider?: string;
+        warning?: string;
+        messagingStatus?: AdminMessagingStatus;
+      };
+      if (data.messagingStatus) {
+        setMessagingStatus(data.messagingStatus);
+      }
+      if (!res.ok) {
+        setMessagingFeedback({
+          ok: false,
+          text: data.error || "Test message nahi bheja ja saka.",
+        });
+        return;
+      }
+      if (data.autoSent) {
+        setMessagingFeedback({
+          ok: true,
+          text: `Test message +91 ${clean} par ${
+            data.channel === "sms" ? "Text SMS" : "WhatsApp"
+          } (${data.provider || "gateway"}) se send ho gaya!`,
+        });
+      } else {
+        setMessagingFeedback({
+          ok: false,
+          text:
+            data.warning ||
+            "Abhi koi active WhatsApp Webhook ya Fast2SMS/Twilio gateway connected nahi hai.",
+        });
+      }
+    } catch {
+      setMessagingFeedback({
+        ok: false,
+        text: "Test message bhejte waqt network error aaya.",
+      });
+    } finally {
+      setSendingTestMsg(false);
+    }
+  }
+
   const filteredShops = useMemo(() => {
     const q = shopSearch.trim().toLowerCase();
     if (!q) return shops;
@@ -854,6 +986,139 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
             </div>
           </div>
         )}
+
+        {/* Global Auto WhatsApp & Text SMS Setup (Owner Once -> Works for ALL Shops) */}
+        <section className="bg-white/[0.98] border border-[#B9C9BC] rounded-2xl overflow-hidden shadow-md shadow-[#173B2D]/8">
+          <div className="px-5 py-3.5 bg-[#173B2D] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
+                <MessageSquare className="w-4 h-4 text-emerald-200" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold">
+                  Global Auto WhatsApp &amp; Text SMS (Sabhi Dukandaron Ke Liye)
+                </h2>
+                <p className="text-[11px] text-emerald-100/85">
+                  Sirf aap (Owner) ek baar connect karein — kisi dukandar ko login nahi karna padega
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                  messagingStatus?.whatsappConfigured
+                    ? "bg-emerald-500/25 text-emerald-100 border border-emerald-300/40"
+                    : "bg-amber-500/20 text-amber-100 border border-amber-300/35"
+                }`}
+              >
+                WhatsApp:{" "}
+                {messagingStatus?.whatsappConfigured
+                  ? `Active (${messagingStatus.whatsappProvider})`
+                  : "Not Connected"}
+              </span>
+              <span
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                  messagingStatus?.smsConfigured
+                    ? "bg-emerald-500/25 text-emerald-100 border border-emerald-300/40"
+                    : "bg-white/10 text-emerald-100/80 border border-white/20"
+                }`}
+              >
+                Text SMS:{" "}
+                {messagingStatus?.smsConfigured
+                  ? `Active (${messagingStatus.smsProvider})`
+                  : "Env Key Needed"}
+              </span>
+            </div>
+          </div>
+
+          <div className="p-4 sm:p-5 space-y-3.5">
+            <p className="text-xs text-[#4A554E] leading-relaxed">
+              Yahan apna ek central <span className="font-bold text-[#173B2D]">WhatsApp Bridge Webhook URL</span> (Ultramsg / Green-API / WATI) save karein, ya Vercel Env Vars mein{" "}
+              <code className="font-mono font-bold text-[#1E2E27]">WHATSAPP_WEBHOOK_URL</code> /{" "}
+              <code className="font-mono font-bold text-[#1E2E27]">FAST2SMS_API_KEY</code> daalein. Har dukandar ki entry par customer ko automatic receipt (dukaan ke naam + registered number ke saath) seedha jayega.
+            </p>
+
+            {messagingFeedback && (
+              <div
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold border ${
+                  messagingFeedback.ok
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    : "bg-amber-50 border-amber-300 text-amber-900"
+                }`}
+              >
+                {messagingFeedback.text}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+              <div className="lg:col-span-7 space-y-1">
+                <label className="block text-xs font-semibold text-[#1E2E27]">
+                  Owner Global WhatsApp Bridge Webhook URL (Optional if Env Var Set)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="url"
+                    value={globalWebhookInput}
+                    onChange={(e) => setGlobalWebhookInput(e.target.value)}
+                    placeholder="https://api.ultramsg.com/instanceXXXX/messages/chat?token=..."
+                    className="flex-1 h-10 px-3 rounded-xl border border-[#B9C9BC] bg-white text-xs text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#173B2D]"
+                  />
+                  <motion.button
+                    type="button"
+                    whileTap={SQUASH_TAP}
+                    disabled={savingGlobalWebhook}
+                    onClick={() => handleSaveGlobalWebhook(false)}
+                    className="h-10 px-4 rounded-xl bg-[#173B2D] hover:bg-[#0F2A20] text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingGlobalWebhook ? "Saving..." : "Save"}
+                  </motion.button>
+                  {globalWebhookInput.trim() && (
+                    <button
+                      type="button"
+                      disabled={savingGlobalWebhook}
+                      onClick={() => handleSaveGlobalWebhook(true)}
+                      className="h-10 px-3 rounded-xl border border-[#DCE2D9] bg-[#F4F3EC] hover:bg-red-50 text-xs font-semibold text-[#4A554E] hover:text-red-700 shrink-0 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 space-y-1">
+                <label className="block text-xs font-semibold text-[#1E2E27]">
+                  Live Test Message Bhejkar Check Karein
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="tel"
+                    maxLength={10}
+                    value={testMobileInput}
+                    onChange={(e) =>
+                      setTestMobileInput(e.target.value.replace(/\D/g, "").slice(0, 10))
+                    }
+                    placeholder="10-digit mobile"
+                    className="flex-1 h-10 px-3 rounded-xl border border-[#B9C9BC] bg-white text-xs font-mono text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#173B2D]"
+                  />
+                  <motion.button
+                    type="button"
+                    whileTap={SQUASH_TAP}
+                    disabled={sendingTestMsg}
+                    onClick={handleSendAdminTestMessage}
+                    className="h-10 px-3.5 rounded-xl bg-[#D94E1F] hover:bg-[#B83E14] text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                  >
+                    {sendingTestMsg ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>Test Send</span>
+                  </motion.button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Section 1: Admin-Only 1-Click GitHub Website Upload */}

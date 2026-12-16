@@ -56,6 +56,7 @@ interface CustomerDetailScreenProps {
     amount: number;
     narration: string;
     photoDataUrl?: string;
+    sendVia?: "sms" | "whatsapp";
   }) => void;
   onDeleteTransaction: (tx: Transaction) => void;
   onEditCustomer?: (customer: Customer) => void;

@@ -320,7 +320,14 @@ interface WhatsAppSettingsModalProps {
   templates: WhatsAppTemplates;
   settings: WhatsAppSettings;
   outbox: PendingWhatsAppMessage[];
-  serverWaGateway?: { configured: boolean; provider: string | null };
+  serverWaGateway?: {
+    configured: boolean;
+    provider: string | null;
+    whatsappConfigured?: boolean;
+    whatsappProvider?: string | null;
+    smsConfigured?: boolean;
+    smsProvider?: string | null;
+  };
   onSave: (templates: WhatsAppTemplates, settings: WhatsAppSettings) => void;
   onClose: () => void;
 }
@@ -356,6 +363,8 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
   });
   const [draftSettings, setDraftSettings] = useState<WhatsAppSettings>({
     ...settings,
+    senderNumber: settings.senderNumber || shop.mobile,
+    deliveryChannel: settings.deliveryChannel || "sms_only",
   });
 
   // Manual reminder composer state
@@ -476,27 +485,30 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
         {tab === "templates" && (
           <div className="space-y-4">
             <div
-              className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+              className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
                 hasAutoGateway
-                  ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                  : "bg-[#E8EFE9] border-[#C6D4C8] text-[#2C4A3E]"
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                  : "bg-[#F4F3EC] border-[#DCE2D9] text-[#1E2E27]"
               }`}
             >
               <p className="font-bold">
                 {hasAutoGateway
-                  ? `Auto WhatsApp Active (${
-                      serverWaGateway?.provider === "meta_cloud"
-                        ? "Meta WhatsApp Cloud API"
-                        : serverWaGateway?.provider === "twilio_whatsapp"
-                        ? "Twilio WhatsApp"
-                        : "Webhook Gateway"
-                    })`
-                  : "1-Tap WhatsApp Mode (No Gateway API Configured Yet)"}
+                  ? `Auto WhatsApp / SMS Active (${
+                      serverWaGateway?.whatsappConfigured || Boolean(draftSettings.webhookUrl.trim())
+                        ? "WhatsApp"
+                        : ""
+                    }${
+                      (serverWaGateway?.whatsappConfigured || Boolean(draftSettings.webhookUrl.trim())) &&
+                      serverWaGateway?.smsConfigured
+                        ? " + "
+                        : ""
+                    }${serverWaGateway?.smsConfigured ? "Text SMS" : ""})`
+                  : "Automatic Receipt Dispatch"}
               </p>
-              <p className="mt-0.5 text-[11px] opacity-90">
+              <p className="text-[11px] leading-relaxed text-[#4A554E]">
                 {hasAutoGateway
-                  ? "Har entry par aur Personal Message se WhatsApp turant background mein automatic jayega."
-                  : "Har entry ke baad turant automatic background WhatsApp ke liye neeche Webhook URL dalein ya Secrets mein Meta/Twilio WhatsApp key add karein."}
+                  ? "Aapko koi extra login nahi karna hai. Har entry par customer ko automatic WhatsApp (ya Text SMS) aapki dukaan ke naam aur registered mobile ke saath chala jayega."
+                  : "Aapko alag se WhatsApp login karne ki zaroorat nahi hai. Har entry par automatic receipt system aapke registered number aur shop name ke saath queue karta hai."}
               </p>
             </div>
 
@@ -549,7 +561,33 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
             <div className="pt-3 border-t border-[#E6EBE2] space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-[#4A554E] mb-1">
-                  Sender WhatsApp Number
+                  Auto Delivery Channel
+                </label>
+                <select
+                  value={draftSettings.deliveryChannel || "sms_only"}
+                  onChange={(e) =>
+                    setDraftSettings((prev) => ({
+                      ...prev,
+                      deliveryChannel: e.target.value as WhatsAppSettings["deliveryChannel"],
+                    }))
+                  }
+                  className="w-full h-11 px-3 rounded-xl border border-[#DCE2D9] bg-white text-xs font-semibold text-[#1E2E27]"
+                >
+                  <option value="sms_only">
+                    Auto Text SMS (Default — Har entry par Text SMS)
+                  </option>
+                  <option value="whatsapp_then_sms">
+                    Auto: WhatsApp pehle, warna Text SMS
+                  </option>
+                  <option value="whatsapp_only">
+                    Sirf WhatsApp
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#4A554E] mb-1">
+                  Registered Shop Sender Number
                 </label>
                 <input
                   type="tel"
@@ -565,27 +603,29 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#4A554E] mb-1">
-                  Optional WhatsApp Gateway Webhook URL
-                </label>
-                <input
-                  type="url"
-                  value={draftSettings.webhookUrl}
-                  onChange={(e) =>
-                    setDraftSettings((prev) => ({
-                      ...prev,
-                      webhookUrl: e.target.value,
-                    }))
-                  }
-                  placeholder="https://your-whatsapp-api.example.com/send"
-                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE2D9] bg-white text-xs text-[#1E2E27]"
-                />
-              </div>
+              <details className="rounded-xl border border-[#DCE2D9] bg-[#F4F3EC] px-3.5 py-2.5">
+                <summary className="text-xs font-semibold text-[#4A554E] cursor-pointer">
+                  Optional: Apna Alag WhatsApp Webhook Lagayein (Advanced)
+                </summary>
+                <div className="mt-2.5">
+                  <input
+                    type="url"
+                    value={draftSettings.webhookUrl}
+                    onChange={(e) =>
+                      setDraftSettings((prev) => ({
+                        ...prev,
+                        webhookUrl: e.target.value,
+                      }))
+                    }
+                    placeholder="https://api.ultramsg.com/instanceXXXX/messages/chat"
+                    className="w-full h-10 px-3 rounded-xl border border-[#DCE2D9] bg-white text-xs text-[#1E2E27]"
+                  />
+                </div>
+              </details>
 
               <label className="flex items-center justify-between py-2 cursor-pointer">
                 <span className="text-xs font-semibold text-[#4A554E]">
-                  Auto-prepare WhatsApp receipt on every entry
+                  Auto-send receipt (WhatsApp / SMS) on every entry
                 </span>
                 <input
                   type="checkbox"
@@ -695,12 +735,18 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
                         mobile: manualNumber,
                         message: manualText,
                         webhookUrl: draftSettings.webhookUrl,
-                        senderNumber: draftSettings.senderNumber,
+                        senderNumber: draftSettings.senderNumber || shop.mobile,
+                        shopName: shop.shopName,
+                        channelMode: draftSettings.deliveryChannel || "sms_only",
                       }),
                     });
                     const json = await res.json();
                     if (json.autoSent) {
-                      setManualSendNotice(`WhatsApp automatically sent to +91 ${normalizeMobile(manualNumber)}!`);
+                      setManualSendNotice(
+                        json.channel === "sms"
+                          ? `Text SMS automatically sent to +91 ${normalizeMobile(manualNumber)}!`
+                          : `WhatsApp automatically sent to +91 ${normalizeMobile(manualNumber)}!`
+                      );
                     } else {
                       setManualSendNotice(
                         json.warning || "Gateway unavailable — tap Open WhatsApp to send."
@@ -1328,7 +1374,14 @@ interface PersonalMessageModalProps {
   transactions: Transaction[];
   reminderTemplate: string;
   webhookUrl: string;
-  serverWaGateway?: { configured: boolean; provider: string | null };
+  serverWaGateway?: {
+    configured: boolean;
+    provider: string | null;
+    whatsappConfigured?: boolean;
+    whatsappProvider?: string | null;
+    smsConfigured?: boolean;
+    smsProvider?: string | null;
+  };
   onClose: () => void;
 }
 
@@ -1418,13 +1471,17 @@ export const PersonalMessageModal: React.FC<PersonalMessageModalProps> = ({
           message: message.trim(),
           webhookUrl,
           senderNumber: shop.mobile,
+          shopName: shop.shopName,
         }),
       });
       const json = await res.json();
       if (json.autoSent) {
         setSentNotice({
           ok: true,
-          text: `WhatsApp message +91 ${cleanMobile} par automatically bhej diya gaya!`,
+          text:
+            json.channel === "sms"
+              ? `Text SMS +91 ${cleanMobile} par automatically bhej diya gaya!`
+              : `WhatsApp message +91 ${cleanMobile} par automatically bhej diya gaya!`,
         });
       } else {
         setSentNotice({

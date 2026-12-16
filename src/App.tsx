@@ -8,6 +8,7 @@ import {
   Edit3,
   Menu,
   MessageCircle,
+  MessageSquare,
   Mic,
   Search,
   ShieldCheck,
@@ -79,6 +80,7 @@ import {
 } from "./types/ledger";
 import { t } from "./utils/i18n";
 import {
+  buildSmsUrl,
   buildWhatsAppMessage,
   buildWhatsAppUrl,
   filterTransactionsByDate,
@@ -200,15 +202,24 @@ export default function App() {
     balance: number;
   } | null>(null);
 
-  // Toast notice (non-WhatsApp feedback only; WhatsApp sends directly without confirmation prompt)
+  // Toast / Quick Dispatch Option Bar (Text SMS sends automatically on entry; shopkeeper can tap WhatsApp or Text SMS)
   const [receiptBanner, setReceiptBanner] = useState<{
     title: string;
     subtitle: string;
+    mobile?: string;
+    message?: string;
+    waUrl?: string;
+    smsUrl?: string;
+    sendingOption?: "whatsapp" | "sms" | null;
   } | null>(null);
 
   const [serverWaGateway, setServerWaGateway] = useState<{
     configured: boolean;
     provider: string | null;
+    whatsappConfigured?: boolean;
+    whatsappProvider?: string | null;
+    smsConfigured?: boolean;
+    smsProvider?: string | null;
   }>({ configured: false, provider: null });
 
   const language: LanguageCode = ledger?.shop.language || "en";
@@ -229,10 +240,11 @@ export default function App() {
     setVisibleCustomersLimit(80);
   }, [homeTab, dateFilter, customDate, deferredSearch]);
 
-  // Auto-dismiss brief toast notices
+  // Auto-dismiss brief toast notices (give extra time when WhatsApp/Text SMS quick buttons are shown)
   useEffect(() => {
-    if (!receiptBanner) return;
-    const timer = window.setTimeout(() => setReceiptBanner(null), 2600);
+    if (!receiptBanner || receiptBanner.sendingOption) return;
+    const duration = receiptBanner.waUrl || receiptBanner.smsUrl ? 9000 : 2800;
+    const timer = window.setTimeout(() => setReceiptBanner(null), duration);
     return () => window.clearTimeout(timer);
   }, [receiptBanner]);
 
@@ -245,6 +257,10 @@ export default function App() {
           setServerWaGateway({
             configured: data.configured,
             provider: data.provider || null,
+            whatsappConfigured: Boolean(data.whatsappConfigured),
+            whatsappProvider: data.whatsappProvider || null,
+            smsConfigured: Boolean(data.smsConfigured),
+            smsProvider: data.smsProvider || null,
           });
         }
       })
@@ -404,18 +420,56 @@ export default function App() {
     setShowMenu(false);
   }
 
-  function openWhatsAppDirectly(waUrl: string) {
+  async function handleQuickSendReceiptOption(option: "whatsapp" | "sms") {
+    if (!ledger || !receiptBanner?.mobile || !receiptBanner?.message) return;
+    const targetMobile = receiptBanner.mobile;
+    const targetMessage = receiptBanner.message;
+    setReceiptBanner((prev) => (prev ? { ...prev, sendingOption: option } : prev));
     try {
-      const link = document.createElement("a");
-      link.href = waUrl;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const res = await fetch("/api/whatsapp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mobile: targetMobile,
+          message: targetMessage,
+          webhookUrl: ledger.whatsappSettings.webhookUrl,
+          senderNumber: ledger.whatsappSettings.senderNumber || ledger.shop.mobile,
+          shopName: ledger.shop.shopName,
+          channelMode: option === "whatsapp" ? "whatsapp_only" : "sms_only",
+        }),
+      });
+      const json = await res.json();
+      setReceiptBanner((prev) =>
+        prev
+          ? {
+              ...prev,
+              sendingOption: null,
+              title: json.autoSent
+                ? option === "whatsapp"
+                  ? "✓ WhatsApp Sent"
+                  : "✓ Text SMS Sent"
+                : prev.title,
+              subtitle: json.autoSent
+                ? `+91 ${targetMobile} par ${
+                    option === "whatsapp" ? "WhatsApp" : "Text SMS"
+                  } bhej diya gaya.`
+                : json.warning ||
+                  `Gateway active nahi hai — direct ${
+                    option === "whatsapp" ? "WhatsApp" : "Text SMS"
+                  } button dabayein.`,
+            }
+          : null
+      );
     } catch {
-      // ignore
+      setReceiptBanner((prev) =>
+        prev
+          ? {
+              ...prev,
+              sendingOption: null,
+              subtitle: "Network error — neeche button se direct bhejein.",
+            }
+          : null
+      );
     }
   }
 
@@ -427,6 +481,7 @@ export default function App() {
     oldBalance: number;
     newBalance: number;
     customMessage?: string;
+    preferredChannel?: "whatsapp_then_sms" | "sms_only" | "whatsapp_only";
   }) {
     const {
       shopState,
@@ -436,6 +491,7 @@ export default function App() {
       oldBalance,
       newBalance,
       customMessage,
+      preferredChannel,
     } = params;
 
     const template =
@@ -461,6 +517,15 @@ export default function App() {
     }
 
     const waUrl = buildWhatsAppUrl(customer.mobile, message);
+    const registeredSender =
+      shopState.whatsappSettings.senderNumber || shopState.shop.mobile;
+    const smsTextWithShop =
+      registeredSender && !message.includes(registeredSender)
+        ? `${message}\nShop Mob: +91 ${registeredSender}`
+        : message;
+    const smsUrl = buildSmsUrl(customer.mobile, smsTextWithShop);
+    const channelMode =
+      preferredChannel || shopState.whatsappSettings.deliveryChannel || "sms_only";
 
     const outboxItem: PendingWhatsAppMessage = {
       id: `wa-${Date.now()}`,
@@ -480,24 +545,19 @@ export default function App() {
       const nextOutbox = [outboxItem, ...outbox];
       setOutbox(nextOutbox);
       saveWhatsAppOutbox(shopState.shop.mobile, nextOutbox);
-      return;
-    }
-
-    const hasServerGateway =
-      serverWaGateway.configured ||
-      Boolean(shopState.whatsappSettings.webhookUrl?.trim());
-
-    if (!hasServerGateway) {
-      // Direct launch WhatsApp immediately without showing any confirmation banner
-      openWhatsAppDirectly(waUrl);
-      outboxItem.status = "SENT";
-      const nextOutbox = [outboxItem, ...outbox];
-      setOutbox(nextOutbox);
-      saveWhatsAppOutbox(shopState.shop.mobile, nextOutbox);
+      setReceiptBanner({
+        title: `Entry Save (Offline) · ${customer.name}`,
+        subtitle: `Bhejne ke liye Text SMS ya WhatsApp chunein:`,
+        mobile: customer.mobile,
+        message,
+        waUrl,
+        smsUrl,
+      });
       return;
     }
 
     let autoSent = false;
+    let sentChannel: "whatsapp" | "sms" | undefined;
     try {
       const res = await fetch("/api/whatsapp/send", {
         method: "POST",
@@ -506,22 +566,37 @@ export default function App() {
           mobile: customer.mobile,
           message,
           webhookUrl: shopState.whatsappSettings.webhookUrl,
-          senderNumber: shopState.whatsappSettings.senderNumber,
+          senderNumber: registeredSender,
+          shopName: shopState.shop.shopName,
+          channelMode,
         }),
       });
       const json = await res.json();
       if (json.autoSent) {
         autoSent = true;
+        sentChannel = json.channel === "sms" ? "sms" : "whatsapp";
         outboxItem.status = "SENT";
       }
     } catch {
-      // fallback below
+      // keep queued in Outbox cleanly
     }
 
-    if (!autoSent) {
-      openWhatsAppDirectly(waUrl);
-      outboxItem.status = "SENT";
-    }
+    setReceiptBanner({
+      title: autoSent
+        ? sentChannel === "sms"
+          ? `✓ Text SMS Auto-Sent · ${customer.name}`
+          : `✓ WhatsApp Sent · ${customer.name}`
+        : `✓ Entry Save · ${customer.name}`,
+      subtitle: autoSent
+        ? `+91 ${customer.mobile} par ${
+            sentChannel === "sms" ? "Text SMS apne-aap chala gaya." : "WhatsApp chala gaya."
+          } Chaho to dusra chunein:`
+        : `+91 ${customer.mobile} par Text SMS ya WhatsApp bhejne ke liye tap karein:`,
+      mobile: customer.mobile,
+      message,
+      waUrl,
+      smsUrl,
+    });
 
     const nextOutbox = [outboxItem, ...outbox];
     setOutbox(nextOutbox);
@@ -786,6 +861,7 @@ export default function App() {
       amount: number;
       narration: string;
       photoDataUrl?: string;
+      sendVia?: "sms" | "whatsapp";
     }
   ) {
     if (!ledger) return;
@@ -864,6 +940,12 @@ export default function App() {
         amount: payload.amount,
         oldBalance,
         newBalance,
+        preferredChannel:
+          payload.sendVia === "whatsapp"
+            ? "whatsapp_only"
+            : payload.sendVia === "sms"
+            ? "sms_only"
+            : undefined,
       });
     }
   }
@@ -1274,22 +1356,77 @@ export default function App() {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="fixed top-16 left-1/2 -translate-x-1/2 z-40 w-[92%] max-w-md bg-[#FCFBF7] border border-[#DCE2D9] text-[#1E2E27] rounded-2xl p-3.5 shadow-xl flex items-center justify-between gap-3"
+              className="fixed top-16 left-1/2 -translate-x-1/2 z-40 w-[94%] max-w-lg bg-[#FCFBF7] border border-[#B9C9BC] text-[#1E2E27] rounded-2xl p-3.5 shadow-xl space-y-2.5"
             >
-              <div className="min-w-0">
-                <p className="text-xs font-bold truncate">{receiptBanner.title}</p>
-                <p className="text-[11px] text-slate-600 truncate mt-0.5">
-                  {receiptBanner.subtitle}
-                </p>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold truncate">{receiptBanner.title}</p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    {receiptBanner.subtitle}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReceiptBanner(null)}
+                  aria-label="Dismiss"
+                  className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setReceiptBanner(null)}
-                aria-label="Dismiss"
-                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              {(receiptBanner.smsUrl || receiptBanner.waUrl) && (
+                <div className="flex items-center gap-2">
+                  {receiptBanner.smsUrl &&
+                    (serverWaGateway.smsConfigured ? (
+                      <button
+                        type="button"
+                        disabled={Boolean(receiptBanner.sendingOption)}
+                        onClick={() => handleQuickSendReceiptOption("sms")}
+                        className="flex-1 h-9 px-3 rounded-xl bg-[#173B2D] hover:bg-[#0F2A20] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>
+                          {receiptBanner.sendingOption === "sms" ? "Sending..." : "Text SMS"}
+                        </span>
+                      </button>
+                    ) : (
+                      <a
+                        href={receiptBanner.smsUrl}
+                        onClick={() => setReceiptBanner(null)}
+                        className="flex-1 h-9 px-3 rounded-xl bg-[#173B2D] hover:bg-[#0F2A20] text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Text SMS</span>
+                      </a>
+                    ))}
+                  {receiptBanner.waUrl &&
+                    (serverWaGateway.whatsappConfigured ||
+                    Boolean(ledger.whatsappSettings.webhookUrl.trim()) ? (
+                      <button
+                        type="button"
+                        disabled={Boolean(receiptBanner.sendingOption)}
+                        onClick={() => handleQuickSendReceiptOption("whatsapp")}
+                        className="flex-1 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>
+                          {receiptBanner.sendingOption === "whatsapp" ? "Sending..." : "WhatsApp"}
+                        </span>
+                      </button>
+                    ) : (
+                      <a
+                        href={receiptBanner.waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setReceiptBanner(null)}
+                        className="flex-1 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>WhatsApp</span>
+                      </a>
+                    ))}
+                </div>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
@@ -1408,7 +1545,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Action Toast */}
+      {/* Action Toast & Quick Channel Choice */}
       <AnimatePresence>
       {receiptBanner && (
         <motion.div
@@ -1418,27 +1555,78 @@ export default function App() {
           exit="exit"
           className="max-w-6xl mx-auto px-4 sm:px-6 pt-3"
         >
-          <div className="rounded-2xl bg-[#FCFBF7]/95 border border-[#DCE2D9] text-[#1E2E27] px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
+          <div className="rounded-2xl bg-[#FCFBF7]/98 border border-[#B9C9BC] text-[#1E2E27] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
             <div className="flex items-start gap-2.5 min-w-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <p className="text-xs font-bold truncate">
                   {receiptBanner.title}
                 </p>
-                <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                <p className="text-[11px] text-slate-600 mt-0.5">
                   {receiptBanner.subtitle}
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setReceiptBanner(null)}
-              aria-label="Dismiss notification"
-              className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {receiptBanner.smsUrl &&
+                (serverWaGateway.smsConfigured ? (
+                  <button
+                    type="button"
+                    disabled={Boolean(receiptBanner.sendingOption)}
+                    onClick={() => handleQuickSendReceiptOption("sms")}
+                    className="h-9 px-3 rounded-xl bg-[#173B2D] hover:bg-[#0F2A20] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>
+                      {receiptBanner.sendingOption === "sms" ? "Sending..." : "Text SMS"}
+                    </span>
+                  </button>
+                ) : (
+                  <a
+                    href={receiptBanner.smsUrl}
+                    onClick={() => setReceiptBanner(null)}
+                    className="h-9 px-3 rounded-xl bg-[#173B2D] hover:bg-[#0F2A20] text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Text SMS</span>
+                  </a>
+                ))}
+              {receiptBanner.waUrl &&
+                (serverWaGateway.whatsappConfigured ||
+                Boolean(ledger.whatsappSettings.webhookUrl.trim()) ? (
+                  <button
+                    type="button"
+                    disabled={Boolean(receiptBanner.sendingOption)}
+                    onClick={() => handleQuickSendReceiptOption("whatsapp")}
+                    className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>
+                      {receiptBanner.sendingOption === "whatsapp" ? "Sending..." : "WhatsApp"}
+                    </span>
+                  </button>
+                ) : (
+                  <a
+                    href={receiptBanner.waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setReceiptBanner(null)}
+                    className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>WhatsApp</span>
+                  </a>
+                ))}
+              <button
+                type="button"
+                onClick={() => setReceiptBanner(null)}
+                aria-label="Dismiss notification"
+                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </motion.div>
       )}

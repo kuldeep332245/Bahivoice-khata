@@ -81,6 +81,7 @@ export interface WhatsAppSettings {
   senderNumber: string;
   autoSendOnEntry: boolean;
   webhookUrl: string;
+  deliveryChannel?: "whatsapp_then_sms" | "sms_only" | "whatsapp_only";
 }
 
 export interface PendingWhatsAppMessage {

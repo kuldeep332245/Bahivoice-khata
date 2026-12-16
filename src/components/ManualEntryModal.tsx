@@ -21,6 +21,7 @@ interface ManualEntryModalProps {
     amount: number;
     narration: string;
     photoDataUrl?: string;
+    sendVia?: "sms" | "whatsapp";
   }) => void;
   onClose: () => void;
 }
@@ -42,6 +43,7 @@ export const ManualEntryModal: React.FC<ManualEntryModalProps> = ({
   const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>(
     editingTransaction?.photoDataUrl
   );
+  const [sendVia, setSendVia] = useState<"sms" | "whatsapp">("sms");
   const [error, setError] = useState<string | null>(null);
   const [compressing, setCompressing] = useState(false);
 
@@ -78,6 +80,7 @@ export const ManualEntryModal: React.FC<ManualEntryModalProps> = ({
       amount: num,
       narration: narration.trim(),
       photoDataUrl,
+      ...(editingTransaction ? {} : { sendVia }),
     });
   }
 
@@ -248,6 +251,38 @@ export const ManualEntryModal: React.FC<ManualEntryModalProps> = ({
               </div>
             )}
           </div>
+
+          {!editingTransaction && (
+            <div>
+              <label className="block text-xs font-semibold text-[#4A554E] mb-1.5">
+                Auto Receipt Option (Na chunne par Text SMS apne-aap jayega)
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSendVia("sms")}
+                  className={`h-10 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    sendVia === "sms"
+                      ? "bg-[#173B2D] border-[#173B2D] text-white"
+                      : "bg-[#F4F3EC] border-[#DCE2D9] text-[#4A554E] hover:bg-[#E8EFE9]"
+                  }`}
+                >
+                  Text SMS (Default)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSendVia("whatsapp")}
+                  className={`h-10 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    sendVia === "whatsapp"
+                      ? "bg-emerald-600 border-emerald-600 text-white"
+                      : "bg-[#F4F3EC] border-[#DCE2D9] text-[#4A554E] hover:bg-[#E8EFE9]"
+                  }`}
+                >
+                  WhatsApp
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center gap-3 pt-2">
             <motion.button

@@ -131,6 +131,12 @@ export function buildWhatsAppUrl(mobile: string, message: string): string {
   return `https://wa.me/91${clean}?text=${encodeURIComponent(message)}`;
 }
 
+export function buildSmsUrl(mobile: string, message: string): string {
+  const clean = normalizeMobile(mobile);
+  const plain = message.replace(/\*/g, "").trim();
+  return `sms:+91${clean}?body=${encodeURIComponent(plain)}`;
+}
+
 export function buildFullHistoryText(params: {
   shopName: string;
   shopAddress: string;
