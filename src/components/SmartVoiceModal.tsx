@@ -3,6 +3,7 @@ import {
   Check,
   Edit3,
   FileAudio,
+  MapPin,
   Mic,
   RotateCcw,
   Send,
@@ -111,6 +112,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
   const [newName, setNewName] = useState("");
   const [newFather, setNewFather] = useState("");
   const [newMobile, setNewMobile] = useState("");
+  const [newAddress, setNewAddress] = useState("");
   const [duplicateExisting, setDuplicateExisting] = useState<Customer | null>(null);
 
   const wavRecorderRef = useRef<WavRecorderHandle | null>(null);
@@ -705,6 +707,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       setNewName(result.customerName || "");
       setNewFather(result.fatherName || "");
       setNewMobile("");
+      setNewAddress("");
       setDuplicateExisting(null);
       setStage("new_customer");
     }
@@ -718,6 +721,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
     const cleanFather = newFather.trim();
     const digits = newMobile.replace(/\D/g, "");
     const cleanMobile = digits ? normalizeMobile(digits) : "";
+    const cleanAddress = newAddress.trim().slice(0, 180);
 
     if (!cleanName) {
       setError("Customer Name is required.");
@@ -747,6 +751,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
       name: cleanName,
       fatherName: cleanFather,
       mobile: cleanMobile,
+      ...(cleanAddress ? { address: cleanAddress } : {}),
       createdAt: new Date().toISOString(),
     };
 
@@ -1089,6 +1094,7 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
               onClick={() => {
                 setNewName(parsed.customerName || "");
                 setNewFather(parsed.fatherName || "");
+                setNewAddress("");
                 setStage("new_customer");
               }}
               className="w-full min-h-[44px] rounded-xl border border-[#DCE2D9] bg-[#F4F3EC] hover:bg-[#E8EFE9] text-xs font-semibold text-[#1E2E27] cursor-pointer"
@@ -1161,6 +1167,23 @@ export const SmartVoiceModal: React.FC<SmartVoiceModalProps> = ({
                   onChange={(e) => setNewMobile(e.target.value)}
                   placeholder="10-digit WhatsApp number"
                   className="w-full h-11 pl-12 pr-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm font-mono tabular-nums text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#4A554E] mb-1">
+                Address (Optional · Pata / Gaon)
+              </label>
+              <div className="relative">
+                <MapPin className="w-4 h-4 text-[#68736C] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  maxLength={180}
+                  value={newAddress}
+                  onChange={(e) => setNewAddress(e.target.value)}
+                  placeholder="e.g. Ward 5, Sadar Bazaar / Gaon"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
                 />
               </div>
             </div>

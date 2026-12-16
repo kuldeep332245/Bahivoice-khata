@@ -82,7 +82,8 @@ export const DueCustomersModal: React.FC<DueCustomersModalProps> = ({
         customer.name.toLowerCase().includes(q) ||
         customer.fatherName.toLowerCase().includes(q) ||
         customer.uniqueId.toLowerCase().includes(q) ||
-        customer.mobile.includes(q)
+        customer.mobile.includes(q) ||
+        (customer.address || "").toLowerCase().includes(q)
       );
     });
   }, [dueParties, deferredQuery]);
@@ -188,6 +189,7 @@ export const DueCustomersModal: React.FC<DueCustomersModalProps> = ({
                       <p className="text-xs text-[#4A554E] mt-0.5 truncate">
                         {t(language, "fatherPrefix")} {customer.fatherName}
                         {customer.mobile ? ` · +91 ${customer.mobile}` : ""}
+                        {customer.address ? ` · ${customer.address}` : ""}
                       </p>
                       <p className="text-[11px] text-[#68736C] mt-0.5">
                         {entryCount} {entryCount === 1 ? "entry" : "entries"}

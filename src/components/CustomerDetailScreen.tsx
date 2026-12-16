@@ -4,6 +4,7 @@ import {
   Ban,
   Edit3,
   FileDown,
+  MapPin,
   MessageCircle,
   Phone,
   PlusCircle,
@@ -260,6 +261,12 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
                 </>
               ) : null}
             </p>
+            {customer.address && (
+              <p className="text-xs text-[#4A554E] mt-1 flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-[#2C4A3E] shrink-0" />
+                <span>{customer.address}</span>
+              </p>
+            )}
             {(onEditCustomer || onToggleBlockCustomer || onDeleteCustomer) && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 {onEditCustomer && (

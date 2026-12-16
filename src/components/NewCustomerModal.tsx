@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Phone, User, Users, X } from "lucide-react";
+import { MapPin, Phone, User, Users, X } from "lucide-react";
 import { motion } from "motion/react";
 import { Customer, LanguageCode } from "../types/ledger";
 import { t } from "../utils/i18n";
@@ -35,6 +35,7 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
   const [name, setName] = useState(initialName);
   const [fatherName, setFatherName] = useState(initialFatherName);
   const [mobile, setMobile] = useState("");
+  const [address, setAddress] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const nextUniqueId = generateNextCustomerUniqueId(existingCustomers);
@@ -45,6 +46,7 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
     const cleanName = name.trim();
     const cleanFather = fatherName.trim();
     const cleanMobile = normalizeMobile(mobile);
+    const cleanAddress = address.trim().slice(0, 180);
 
     if (!cleanName) {
       setError("Please enter customer name.");
@@ -78,6 +80,7 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
       name: cleanName,
       fatherName: cleanFather,
       mobile: cleanMobile,
+      ...(cleanAddress ? { address: cleanAddress } : {}),
       createdAt: new Date().toISOString(),
     };
     onSave(newCustomer);
@@ -179,6 +182,23 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
                 className="w-full h-12 pl-12 pr-10 rounded-xl border border-[#DCE2D9] bg-white text-base font-mono tabular-nums text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
               />
               <Phone className="w-4 h-4 text-[#68736C] absolute right-3.5" />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#4A554E] mb-1.5">
+              Address (Pata / Gaon / Mohalla)
+            </label>
+            <div className="relative">
+              <MapPin className="w-4 h-4 text-[#68736C] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                maxLength={180}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="e.g. Ward 5, Sadar Bazaar / Gaon"
+                className="w-full h-12 pl-10 pr-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
+              />
             </div>
           </div>
 

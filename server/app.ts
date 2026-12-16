@@ -140,6 +140,7 @@ export interface ShopDataRecord {
     name: string;
     fatherName: string;
     mobile: string;
+    address?: string;
     blocked?: boolean;
     createdAt: string;
   }>;
@@ -736,15 +737,19 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     const customers = Array.isArray(obj.customers)
       ? obj.customers
           .filter((c) => c && typeof c.id === "string" && typeof c.name === "string")
-          .map((c) => ({
-            id: String(c.id).slice(0, 64),
-            uniqueId: String(c.uniqueId || "CUST-1000").slice(0, 32),
-            name: String(c.name).trim().slice(0, 80),
-            fatherName: String(c.fatherName || "").trim().slice(0, 80),
-            mobile: normalizeMobile(c.mobile || ""),
-            ...(c.blocked ? { blocked: true } : {}),
-            createdAt: typeof c.createdAt === "string" ? c.createdAt : new Date().toISOString(),
-          }))
+          .map((c) => {
+            const cleanAddress = String(c.address || "").trim().slice(0, 180);
+            return {
+              id: String(c.id).slice(0, 64),
+              uniqueId: String(c.uniqueId || "CUST-1000").slice(0, 32),
+              name: String(c.name).trim().slice(0, 80),
+              fatherName: String(c.fatherName || "").trim().slice(0, 80),
+              mobile: normalizeMobile(c.mobile || ""),
+              ...(cleanAddress ? { address: cleanAddress } : {}),
+              ...(c.blocked ? { blocked: true } : {}),
+              createdAt: typeof c.createdAt === "string" ? c.createdAt : new Date().toISOString(),
+            };
+          })
       : [];
 
     const transactions = Array.isArray(obj.transactions)

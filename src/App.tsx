@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCircle2,
   Edit3,
+  MapPin,
   Menu,
   MessageCircle,
   MessageSquare,
@@ -164,6 +165,7 @@ export default function App() {
   const [editCustName, setEditCustName] = useState("");
   const [editCustFather, setEditCustFather] = useState("");
   const [editCustMobile, setEditCustMobile] = useState("");
+  const [editCustAddress, setEditCustAddress] = useState("");
   const [editCustError, setEditCustError] = useState<string | null>(null);
   const [deletingCustomer, setDeletingCustomer] = useState<Customer | null>(null);
   const [editingEntry, setEditingEntry] = useState<{
@@ -728,6 +730,7 @@ export default function App() {
     setEditCustName(cust.name);
     setEditCustFather(cust.fatherName);
     setEditCustMobile(cust.mobile || "");
+    setEditCustAddress(cust.address || "");
     setEditCustError(null);
   }
 
@@ -739,6 +742,7 @@ export default function App() {
     const cleanFather = editCustFather.trim();
     const digits = editCustMobile.replace(/\D/g, "");
     const cleanMobile = digits ? (digits.length > 10 ? digits.slice(-10) : digits) : "";
+    const cleanAddress = editCustAddress.trim().slice(0, 180);
 
     if (!cleanName) {
       setEditCustError("Customer name required hai.");
@@ -769,16 +773,17 @@ export default function App() {
 
     const next: ShopLedgerState = {
       ...ledger,
-      customers: ledger.customers.map((c) =>
-        c.id === editingCustomer.id
-          ? {
-              ...c,
-              name: cleanName,
-              fatherName: cleanFather,
-              mobile: cleanMobile,
-            }
-          : c
-      ),
+      customers: ledger.customers.map((c) => {
+        if (c.id !== editingCustomer.id) return c;
+        const { address: _prevAddress, ...rest } = c;
+        return {
+          ...rest,
+          name: cleanName,
+          fatherName: cleanFather,
+          mobile: cleanMobile,
+          ...(cleanAddress ? { address: cleanAddress } : {}),
+        };
+      }),
     };
     commitLedgerChange(next);
     setEditingCustomer(null);
@@ -1221,6 +1226,7 @@ export default function App() {
         c.fatherName.toLowerCase().includes(q) ||
         c.uniqueId.toLowerCase().includes(q) ||
         c.mobile.includes(q) ||
+        (c.address || "").toLowerCase().includes(q) ||
         tx.narration.toLowerCase().includes(q)
       );
     });
@@ -1236,7 +1242,8 @@ export default function App() {
         c.name.toLowerCase().includes(q) ||
         c.fatherName.toLowerCase().includes(q) ||
         c.uniqueId.toLowerCase().includes(q) ||
-        c.mobile.includes(q)
+        c.mobile.includes(q) ||
+        (c.address || "").toLowerCase().includes(q)
     );
   }, [ledger, deferredSearch]);
 
@@ -1528,6 +1535,22 @@ export default function App() {
                     onChange={(e) => setEditCustMobile(e.target.value)}
                     placeholder="10-digit mobile"
                     className="w-full h-11 pl-12 pr-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm font-mono text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#4A554E] mb-1">
+                  Address (Pata / Gaon / Mohalla)
+                </label>
+                <div className="relative">
+                  <MapPin className="w-4 h-4 text-[#68736C] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    maxLength={180}
+                    value={editCustAddress}
+                    onChange={(e) => setEditCustAddress(e.target.value)}
+                    placeholder="e.g. Ward 5, Sadar Bazaar / Gaon"
+                    className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
                   />
                 </div>
               </div>
@@ -2228,6 +2251,12 @@ export default function App() {
                                       {t(language, "fatherPrefix")} {cust.fatherName}
                                       {cust.mobile ? ` · +91 ${cust.mobile}` : ""}
                                     </p>
+                                    {cust.address && (
+                                      <p className="text-[11px] text-slate-500 mt-0.5 truncate flex items-center gap-1">
+                                        <MapPin className="w-3 h-3 text-[#2C4A3E] shrink-0" />
+                                        <span className="truncate">{cust.address}</span>
+                                      </p>
+                                    )}
                                   </div>
                                 </button>
 
@@ -2554,6 +2583,11 @@ export default function App() {
                           {t(language, "fatherPrefix")} {c.fatherName} ·{" "}
                           <span className="font-mono">{c.uniqueId}</span>
                         </p>
+                        {c.address && (
+                          <p className="text-[11px] text-[#68736C] truncate mt-0.5">
+                            {c.address}
+                          </p>
+                        )}
                       </div>
                       <span
                         className={`text-sm font-bold font-mono tabular-nums shrink-0 ${
