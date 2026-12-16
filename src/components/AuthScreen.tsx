@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ShopLedgerState } from "../types/ledger";
 import { t } from "../utils/i18n";
 import { compressImageFile } from "../utils/ledgerHelpers";
-import { loadLocalLedger } from "../utils/offlineStore";
+import { loadLocalLedgerAsync } from "../utils/offlineStore";
 import {
   ANTICIPATION_HOVER,
   ARC_MODAL_VARIANTS,
@@ -43,6 +43,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
+  const [existingShopHint, setExistingShopHint] = useState<string | null>(null);
+
+  function isValidMobileFormat(digits: string): boolean {
+    return /^[6-9]\d{9}$/.test(digits) && !/^(\d)\1{9}$/.test(digits);
+  }
 
   async function handleLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -64,21 +70,99 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
     return () => window.clearTimeout(timer);
   }, [resendCooldown]);
 
+  // Auto-detect if this 10-digit mobile already has a shop (1 Mobile = 1 Shop)
+  useEffect(() => {
+    if (cleanMobile.length !== 10 || step !== "form") {
+      setExistingShopHint(null);
+      return;
+    }
+    if (!isValidMobileFormat(cleanMobile)) {
+      setExistingShopHint(null);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      const localFound = await loadLocalLedgerAsync(cleanMobile);
+      let serverRegistered = false;
+      let maskedName: string | undefined;
+      try {
+        const res = await fetch(`/api/auth/check-mobile/${encodeURIComponent(cleanMobile)}`);
+        if (res.ok) {
+          const j = (await res.json()) as {
+            registered?: boolean;
+            maskedShopName?: string;
+          };
+          serverRegistered = Boolean(j.registered);
+          maskedName = j.maskedShopName;
+        }
+      } catch {
+        // offline - rely on local backup check
+      }
+
+      if (cancelled) return;
+      if (localFound || serverRegistered) {
+        const shopHint = localFound?.shop.shopName || maskedName || "Registered Shop";
+        setExistingShopHint(shopHint);
+        if (mode === "register") {
+          setMode("login");
+          setError(null);
+          setInfoNotice(
+            `Is mobile number (+91 ${cleanMobile}) se pehle se "${shopHint}" dukan bani hui hai. Ek mobile number se sirf 1 hi dukan ban sakti hai — Login karein taaki aapka purana data aur saari entries wapas khulein.`
+          );
+        }
+      } else {
+        setExistingShopHint(null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cleanMobile, mode, step]);
+
   async function requestOtpNow() {
     setError(null);
-    if (cleanMobile.length !== 10) {
-      setError("Please enter a valid 10-digit mobile number.");
+    setInfoNotice(null);
+    if (!isValidMobileFormat(cleanMobile)) {
+      setError(
+        "Kripya sahi 10-digit Indian mobile number daalein (6, 7, 8 ya 9 se shuru hone wala asli number)."
+      );
+      return;
+    }
+
+    if (mode === "register" && cleanMobile === "9876543210") {
+      setMode("login");
+      setInfoNotice(
+        "9876543210 Demo Shop number hai — apni nayi dukan ke liye apna asli mobile number daalein, ya Demo dekhne ke liye Login karein."
+      );
+      return;
+    }
+
+    const localBackup = await loadLocalLedgerAsync(cleanMobile);
+    if (mode === "register" && localBackup) {
+      setMode("login");
+      setExistingShopHint(localBackup.shop.shopName);
+      setInfoNotice(
+        `Is mobile number (+91 ${cleanMobile}) se pehle se "${localBackup.shop.shopName}" dukan aur ${localBackup.transactions.length} entries saved hain. Ek mobile se sirf 1 hi dukan ban sakti hai — ab Login karke purana khata kholein.`
+      );
       return;
     }
 
     if (mode === "register") {
-      if (!shopkeeperName.trim() || !shopName.trim() || !shopAddress.trim()) {
+      if (
+        shopkeeperName.trim().length < 2 ||
+        shopName.trim().length < 2 ||
+        shopAddress.trim().length < 2
+      ) {
         setError("Please fill in Shopkeeper Name, Shop Name, and Shop Address.");
         return;
       }
+      if (/^\d+$/.test(shopkeeperName.trim()) || /^\d+$/.test(shopName.trim())) {
+        setError("Kripya asli Shopkeeper Name aur Shop Name likhein.");
+        return;
+      }
     }
-
-    const localBackup = mode === "login" ? loadLocalLedger(cleanMobile) : null;
 
     setLoading(true);
     try {
@@ -100,6 +184,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
         return;
       }
       if (!res.ok) {
+        if (json.alreadyRegistered && mode === "register") {
+          const hint =
+            typeof json.maskedShopName === "string" ? ` (${json.maskedShopName})` : "";
+          setMode("login");
+          setInfoNotice(
+            `Is mobile number (+91 ${cleanMobile}) par pehle se ek dukan${hint} registered hai. Ek mobile se sirf 1 dukan ban sakti hai — Login karke OTP bhejein.`
+          );
+          return;
+        }
         setError(
           (typeof json.error === "string" && json.error) || "Failed to send OTP."
         );
@@ -134,7 +227,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
       return;
     }
 
-    const localBackup = mode === "login" ? loadLocalLedger(cleanMobile) : null;
+    const localBackup = mode === "login" ? await loadLocalLedgerAsync(cleanMobile) : null;
 
     setLoading(true);
     try {
@@ -160,6 +253,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
         return;
       }
       if (!res.ok) {
+        if (json.alreadyRegistered) {
+          setMode("login");
+          setStep("form");
+          setOtp("");
+          setOtpToken(null);
+          setInfoNotice(
+            "Is mobile number par pehle se dukan bani hui hai. Login karke apna purana khata kholein."
+          );
+          return;
+        }
         setError(
           (typeof json.error === "string" && json.error) || "OTP verification failed."
         );
@@ -180,6 +283,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
     setOtpToken(null);
     setResendCooldown(0);
     setError(null);
+    setInfoNotice(null);
   }
 
   return (
@@ -224,6 +328,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           </div>
 
           <div className="p-6">
+
+          {infoNotice && (
+            <div
+              role="status"
+              className="mb-4 rounded-xl bg-emerald-50 border border-emerald-300 px-3.5 py-2.5 text-xs font-semibold text-emerald-900"
+            >
+              {infoNotice}
+            </div>
+          )}
 
           {error && (
             <div
@@ -369,6 +482,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                   />
                   <Phone className="w-4 h-4 text-[#68736C] absolute right-3.5" />
                 </div>
+                {mode === "login" && existingShopHint && (
+                  <p className="mt-1.5 text-[11px] font-semibold text-emerald-700">
+                    ✓ Purani dukan mili ({existingShopHint}) — OTP verify karke apna saara purana data kholein.
+                  </p>
+                )}
               </div>
 
               <motion.button

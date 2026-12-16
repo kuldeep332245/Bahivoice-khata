@@ -183,13 +183,21 @@ export interface ShopDataRecord {
     webhookUrl: string;
     deliveryChannel?: "whatsapp_then_sms" | "sms_only" | "whatsapp_only";
   };
+  tenKAlertedCustomerIds?: string[];
+  purgedTxIds?: string[];
 }
 
 interface StoreShape {
   shops: Record<string, ShopDataRecord>;
   otps: Record<
     string,
-    { code: string; expiresAt: number; provider?: string; wakitOtpId?: string }
+    {
+      code: string;
+      expiresAt: number;
+      provider?: string;
+      wakitOtpId?: string;
+      attempts?: number;
+    }
   >;
   pendingPayments?: Record<string, PendingPaymentRecord>;
   ownerAdminHash?: string;
@@ -427,6 +435,179 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
   let memoryStoreCache: StoreShape | null = null;
   let diskWriteInFlight = false;
   let diskWriteQueued = false;
+  const otpRequestHistory = new Map<string, number[]>();
+
+  function getCloudKvConfig(): { url: string; token: string } | null {
+    const url = (
+      process.env.UPSTASH_REDIS_REST_URL ||
+      process.env.KV_REST_API_URL ||
+      ""
+    )
+      .trim()
+      .replace(/\/+$/, "");
+    const token = (
+      process.env.UPSTASH_REDIS_REST_TOKEN ||
+      process.env.KV_REST_API_TOKEN ||
+      ""
+    ).trim();
+    if (!url || !token || !/^https?:\/\//i.test(url)) return null;
+    return { url, token };
+  }
+
+  async function kvCommand<T = unknown>(args: string[]): Promise<T | null> {
+    const kv = getCloudKvConfig();
+    if (!kv) return null;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(kv.url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(args),
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+      if (!res.ok) return null;
+      const json = (await res.json()) as { result?: T; error?: string };
+      if (json.error) return null;
+      return json.result ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function getStorageStatus(): {
+    mode: "cloud_kv" | "local_disk" | "vercel_ephemeral";
+    persistent: boolean;
+    label: string;
+  } {
+    if (getCloudKvConfig()) {
+      return {
+        mode: "cloud_kv",
+        persistent: true,
+        label: "Cloud KV Database Active (Permanent Across All Devices & Deploys)",
+      };
+    }
+    if (IS_VERCEL) {
+      return {
+        mode: "vercel_ephemeral",
+        persistent: false,
+        label: "Vercel Temporary /tmp Storage (Connect Upstash/Vercel KV for Permanent Cloud DB)",
+      };
+    }
+    return {
+      mode: "local_disk",
+      persistent: true,
+      label: "Server Disk Storage Active",
+    };
+  }
+
+  async function hydrateShopFromKv(mobile: string): Promise<void> {
+    const clean = normalizeMobile(mobile);
+    if (clean.length !== 10 || !getCloudKvConfig()) return;
+    const store = ensureStore();
+    const raw = await kvCommand<string>(["GET", `bahivoice:shop:${clean}`]);
+    if (typeof raw !== "string" || !raw) return;
+    try {
+      const parsed = JSON.parse(raw) as ShopDataRecord;
+      if (parsed && parsed.shop && normalizeMobile(parsed.shop.mobile) === clean) {
+        const localCached = store.shops[clean];
+        if (!localCached) {
+          store.shops[clean] = parsed;
+        } else {
+          const kvTime = new Date(parsed.shop.lastSyncedAt || 0).getTime();
+          const memTime = new Date(localCached.shop.lastSyncedAt || 0).getTime();
+          if (kvTime >= memTime) {
+            store.shops[clean] = parsed;
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted KV entry
+    }
+  }
+
+  async function saveShopToKv(record: ShopDataRecord): Promise<void> {
+    if (!getCloudKvConfig()) return;
+    const clean = normalizeMobile(record.shop.mobile);
+    if (clean.length !== 10) return;
+    await Promise.all([
+      kvCommand(["SET", `bahivoice:shop:${clean}`, JSON.stringify(record)]),
+      kvCommand(["SADD", "bahivoice:shop_mobiles", clean]),
+    ]);
+  }
+
+  async function deleteShopFromKv(mobile: string): Promise<void> {
+    if (!getCloudKvConfig()) return;
+    const clean = normalizeMobile(mobile);
+    if (clean.length !== 10) return;
+    await Promise.all([
+      kvCommand(["DEL", `bahivoice:shop:${clean}`]),
+      kvCommand(["SREM", "bahivoice:shop_mobiles", clean]),
+    ]);
+  }
+
+  async function hydrateGlobalMetaFromKv(): Promise<void> {
+    if (!getCloudKvConfig()) return;
+    const store = ensureStore();
+    const raw = await kvCommand<string>(["GET", "bahivoice:meta"]);
+    if (typeof raw !== "string" || !raw) return;
+    try {
+      const parsed = JSON.parse(raw) as {
+        ownerAdminHash?: string;
+        globalWhatsappWebhookUrl?: string;
+      };
+      if (parsed.ownerAdminHash && !store.ownerAdminHash) {
+        store.ownerAdminHash = parsed.ownerAdminHash;
+      }
+      if (parsed.globalWhatsappWebhookUrl !== undefined) {
+        store.globalWhatsappWebhookUrl = parsed.globalWhatsappWebhookUrl;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function saveGlobalMetaToKv(store: StoreShape): Promise<void> {
+    if (!getCloudKvConfig()) return;
+    await kvCommand([
+      "SET",
+      "bahivoice:meta",
+      JSON.stringify({
+        ownerAdminHash: store.ownerAdminHash || undefined,
+        globalWhatsappWebhookUrl: store.globalWhatsappWebhookUrl || undefined,
+      }),
+    ]);
+  }
+
+  async function hydrateAllShopsFromKv(): Promise<void> {
+    if (!getCloudKvConfig()) return;
+    await hydrateGlobalMetaFromKv();
+    const store = ensureStore();
+    const mobiles = await kvCommand<string[]>(["SMEMBERS", "bahivoice:shop_mobiles"]);
+    if (!Array.isArray(mobiles) || mobiles.length === 0) return;
+    const keys = mobiles
+      .map((m) => normalizeMobile(m))
+      .filter((m) => m.length === 10)
+      .map((m) => `bahivoice:shop:${m}`);
+    if (keys.length === 0) return;
+    const values = await kvCommand<Array<string | null>>(["MGET", ...keys]);
+    if (!Array.isArray(values)) return;
+    for (const raw of values) {
+      if (typeof raw !== "string" || !raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as ShopDataRecord;
+        const clean = normalizeMobile(parsed?.shop?.mobile || "");
+        if (clean.length === 10) {
+          store.shops[clean] = parsed;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   function ensureStore(): StoreShape {
     if (memoryStoreCache) {
@@ -489,21 +670,280 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
         if (!snapshot) break;
         const serialized = JSON.stringify(snapshot);
         await fs.promises.mkdir(DATA_DIR, { recursive: true }).catch(() => {});
-        await fs.promises.writeFile(STORE_FILE, serialized, "utf8").catch(() => {});
+        const tmpFile = `${STORE_FILE}.${process.pid}.tmp`;
+        try {
+          await fs.promises.writeFile(tmpFile, serialized, "utf8");
+          await fs.promises.rename(tmpFile, STORE_FILE);
+        } catch {
+          await fs.promises.writeFile(STORE_FILE, serialized, "utf8").catch(() => {});
+        }
       } while (diskWriteQueued);
     } finally {
       diskWriteInFlight = false;
     }
   }
 
-  function saveStore(store: StoreShape) {
+  function saveStore(store: StoreShape, changedMobile?: string) {
     memoryStoreCache = store;
     void flushStoreToDisk();
+    if (changedMobile && store.shops[changedMobile]) {
+      void saveShopToKv(store.shops[changedMobile]);
+    }
+  }
+
+  async function persistStoreAsync(store: StoreShape, changedMobile?: string): Promise<void> {
+    memoryStoreCache = store;
+    const tasks: Promise<unknown>[] = [flushStoreToDisk()];
+    if (changedMobile && store.shops[changedMobile]) {
+      tasks.push(saveShopToKv(store.shops[changedMobile]));
+    }
+    await Promise.all(tasks);
   }
 
   function normalizeMobile(mobile: string): string {
     const digits = String(mobile || "").replace(/\D/g, "");
     return digits.length > 10 ? digits.slice(-10) : digits;
+  }
+
+  function isValidIndianMobile(mobile: string): boolean {
+    if (!/^[6-9]\d{9}$/.test(mobile)) return false;
+    // Reject obvious fake repeated-digit numbers like 9999999999, 8888888888, 7777777777, 6666666666
+    if (/^(\d)\1{9}$/.test(mobile)) return false;
+    return true;
+  }
+
+  function maskShopName(name: string): string {
+    const trimmed = String(name || "").trim();
+    if (trimmed.length <= 4) return `${trimmed.slice(0, 1)}***`;
+    return `${trimmed.slice(0, 2)}${"*".repeat(Math.min(5, trimmed.length - 4))}${trimmed.slice(-2)}`;
+  }
+
+  function sanitizeBackupRecord(
+    raw: unknown,
+    expectedMobile: string,
+    allowClientSub: boolean
+  ): ShopDataRecord | null {
+    if (!raw || typeof raw !== "object") return null;
+    const obj = raw as Partial<ShopDataRecord>;
+    if (!obj.shop || normalizeMobile(obj.shop.mobile || "") !== expectedMobile) {
+      return null;
+    }
+    const shopkeeperName = String(obj.shop.shopkeeperName || "").trim().slice(0, 80);
+    const shopName = String(obj.shop.shopName || "").trim().slice(0, 100);
+    const shopAddress = String(obj.shop.shopAddress || "").trim().slice(0, 180);
+    if (!shopkeeperName || !shopName || !shopAddress) return null;
+
+    const customers = Array.isArray(obj.customers)
+      ? obj.customers
+          .filter((c) => c && typeof c.id === "string" && typeof c.name === "string")
+          .map((c) => ({
+            id: String(c.id).slice(0, 64),
+            uniqueId: String(c.uniqueId || "CUST-1000").slice(0, 32),
+            name: String(c.name).trim().slice(0, 80),
+            fatherName: String(c.fatherName || "").trim().slice(0, 80),
+            mobile: normalizeMobile(c.mobile || ""),
+            ...(c.blocked ? { blocked: true } : {}),
+            createdAt: typeof c.createdAt === "string" ? c.createdAt : new Date().toISOString(),
+          }))
+      : [];
+
+    const transactions = Array.isArray(obj.transactions)
+      ? obj.transactions
+          .filter(
+            (t) =>
+              t &&
+              typeof t.id === "string" &&
+              typeof t.customerId === "string" &&
+              (t.type === "UDHAAR" || t.type === "JAMA") &&
+              Number.isFinite(Number(t.amount)) &&
+              Number(t.amount) > 0
+          )
+          .map((t) => ({
+            id: String(t.id).slice(0, 64),
+            customerId: String(t.customerId).slice(0, 64),
+            type: t.type,
+            amount: Math.round(Number(t.amount)),
+            narration: String(t.narration || "").trim().slice(0, 200),
+            ...(typeof t.photoDataUrl === "string" && t.photoDataUrl.startsWith("data:image/")
+              ? { photoDataUrl: t.photoDataUrl }
+              : {}),
+            createdAt: typeof t.createdAt === "string" ? t.createdAt : new Date().toISOString(),
+            ...(typeof t.updatedAt === "string" ? { updatedAt: t.updatedAt } : {}),
+            source: t.source === "VOICE" ? ("VOICE" as const) : ("MANUAL" as const),
+          }))
+      : [];
+
+    const recycleBin = Array.isArray(obj.recycleBin)
+      ? obj.recycleBin
+          .filter((b) => b && typeof b.id === "string" && b.transaction && typeof b.transaction.id === "string")
+          .map((b) => ({
+            id: String(b.id).slice(0, 64),
+            transaction: {
+              id: String(b.transaction.id).slice(0, 64),
+              customerId: String(b.transaction.customerId).slice(0, 64),
+              type: b.transaction.type === "JAMA" ? ("JAMA" as const) : ("UDHAAR" as const),
+              amount: Math.max(1, Math.round(Number(b.transaction.amount) || 0)),
+              narration: String(b.transaction.narration || "").trim().slice(0, 200),
+              createdAt:
+                typeof b.transaction.createdAt === "string"
+                  ? b.transaction.createdAt
+                  : new Date().toISOString(),
+              ...(typeof b.transaction.updatedAt === "string"
+                ? { updatedAt: b.transaction.updatedAt }
+                : {}),
+              source: b.transaction.source === "VOICE" ? ("VOICE" as const) : ("MANUAL" as const),
+            },
+            customerName: String(b.customerName || "Unknown").slice(0, 80),
+            fatherName: String(b.fatherName || "").slice(0, 80),
+            customerUniqueId: String(b.customerUniqueId || "").slice(0, 32),
+            deletedAt: typeof b.deletedAt === "string" ? b.deletedAt : new Date().toISOString(),
+          }))
+      : [];
+
+    const purgedTxIds = Array.isArray(obj.purgedTxIds)
+      ? obj.purgedTxIds.filter((id): id is string => typeof id === "string").slice(-300)
+      : [];
+
+    const nowIso = new Date().toISOString();
+    return {
+      shop: {
+        id:
+          typeof obj.shop.id === "string" && obj.shop.id.trim()
+            ? obj.shop.id.trim().slice(0, 64)
+            : `shop-${Date.now()}`,
+        shopkeeperName,
+        shopName,
+        shopAddress,
+        mobile: expectedMobile,
+        ...(typeof obj.shop.shopLogoDataUrl === "string" &&
+        obj.shop.shopLogoDataUrl.startsWith("data:image/") &&
+        obj.shop.shopLogoDataUrl.length <= 600_000
+          ? { shopLogoDataUrl: obj.shop.shopLogoDataUrl }
+          : {}),
+        language: typeof obj.shop.language === "string" ? obj.shop.language : "en",
+        ...(typeof obj.shop.pinHash === "string" ? { pinHash: obj.shop.pinHash } : {}),
+        ...(typeof obj.shop.biometricEnabled === "boolean"
+          ? { biometricEnabled: obj.shop.biometricEnabled }
+          : {}),
+        totalEntriesCreated: Math.max(
+          Number(obj.shop.totalEntriesCreated) || 0,
+          transactions.length + recycleBin.length
+        ),
+        ...(allowClientSub && obj.shop.subscription ? { subscription: obj.shop.subscription } : {}),
+        createdAt: typeof obj.shop.createdAt === "string" ? obj.shop.createdAt : nowIso,
+        lastSyncedAt: nowIso,
+      },
+      customers,
+      transactions,
+      recycleBin,
+      templates: {
+        udhaar: obj.templates?.udhaar || DEFAULT_TEMPLATES.udhaar,
+        jama: obj.templates?.jama || DEFAULT_TEMPLATES.jama,
+        reminder: obj.templates?.reminder || DEFAULT_TEMPLATES.reminder,
+      },
+      whatsappSettings: {
+        senderNumber: expectedMobile,
+        autoSendOnEntry: obj.whatsappSettings?.autoSendOnEntry ?? true,
+        webhookUrl: String(obj.whatsappSettings?.webhookUrl || ""),
+        deliveryChannel: obj.whatsappSettings?.deliveryChannel || "whatsapp_then_sms",
+      },
+      ...(Array.isArray(obj.tenKAlertedCustomerIds)
+        ? { tenKAlertedCustomerIds: obj.tenKAlertedCustomerIds }
+        : {}),
+      purgedTxIds,
+    };
+  }
+
+  function mergeShopRecordsServer(
+    serverRec: ShopDataRecord,
+    incomingRec: ShopDataRecord,
+    mode: "login" | "sync"
+  ): ShopDataRecord {
+    const purgedSet = new Set<string>([
+      ...(serverRec.purgedTxIds || []),
+      ...(incomingRec.purgedTxIds || []),
+    ]);
+
+    const binMap = new Map<string, ShopDataRecord["recycleBin"][number]>();
+    for (const item of [...(serverRec.recycleBin || []), ...(incomingRec.recycleBin || [])]) {
+      if (!purgedSet.has(item.transaction.id)) {
+        binMap.set(item.id, item);
+      }
+    }
+    const deletedTxIds = new Set(Array.from(binMap.values()).map((b) => b.transaction.id));
+
+    const txMap = new Map<string, ShopDataRecord["transactions"][number]>();
+    for (const tx of serverRec.transactions || []) {
+      if (!purgedSet.has(tx.id) && !deletedTxIds.has(tx.id)) {
+        txMap.set(tx.id, tx);
+      }
+    }
+    for (const tx of incomingRec.transactions || []) {
+      if (purgedSet.has(tx.id) || deletedTxIds.has(tx.id)) continue;
+      const existing = txMap.get(tx.id);
+      if (!existing) {
+        txMap.set(tx.id, tx);
+      } else if (
+        tx.updatedAt &&
+        (!existing.updatedAt ||
+          new Date(tx.updatedAt).getTime() > new Date(existing.updatedAt).getTime())
+      ) {
+        txMap.set(tx.id, tx);
+      }
+    }
+
+    const mergedTxs = Array.from(txMap.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    const custMap = new Map<string, ShopDataRecord["customers"][number]>();
+    if (mode === "login") {
+      for (const c of serverRec.customers || []) {
+        custMap.set(c.id, c);
+      }
+      for (const c of incomingRec.customers || []) {
+        if (!custMap.has(c.id)) {
+          custMap.set(c.id, c);
+        }
+      }
+    } else {
+      // On active sync, trust incoming customer edits/deletions while keeping any customer still referenced by merged transactions
+      for (const c of incomingRec.customers || []) {
+        custMap.set(c.id, c);
+      }
+      const referencedCustIds = new Set(mergedTxs.map((t) => t.customerId));
+      for (const c of serverRec.customers || []) {
+        if (referencedCustIds.has(c.id) && !custMap.has(c.id)) {
+          custMap.set(c.id, c);
+        }
+      }
+    }
+
+    const nextTotalEntries = Math.max(
+      serverRec.shop.totalEntriesCreated ?? 0,
+      incomingRec.shop.totalEntriesCreated ?? 0,
+      mergedTxs.length + binMap.size
+    );
+
+    const baseShop = mode === "login" ? serverRec.shop : incomingRec.shop;
+    return {
+      ...serverRec,
+      ...(mode === "sync" ? incomingRec : {}),
+      shop: {
+        ...baseShop,
+        // Strictly lock shop ID & createdAt so 1 mobile never mutates into a second shop ID
+        id: serverRec.shop.id,
+        createdAt: serverRec.shop.createdAt,
+        mobile: serverRec.shop.mobile,
+        totalEntriesCreated: nextTotalEntries,
+        subscription: serverRec.shop.subscription,
+        lastSyncedAt: new Date().toISOString(),
+      },
+      customers: Array.from(custMap.values()),
+      transactions: mergedTxs,
+      recycleBin: Array.from(binMap.values()),
+      purgedTxIds: Array.from(purgedSet).slice(-300),
+    };
   }
 
   function purgeExpiredRecycleBin(record: ShopDataRecord): ShopDataRecord {
@@ -867,59 +1307,168 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     res.json({ ok: true, vercel: IS_VERCEL });
   });
 
+  // Auth: Check whether a mobile number already has a registered shop (1 Mobile = 1 Shop)
+  app.get("/api/auth/check-mobile/:mobile", async (req, res) => {
+    const mobile = normalizeMobile(req.params.mobile);
+    if (mobile.length !== 10) {
+      res.status(400).json({ error: "Valid 10-digit mobile number is required." });
+      return;
+    }
+    const validFormat = isValidIndianMobile(mobile);
+    await hydrateShopFromKv(mobile);
+    const store = ensureStore();
+    const existing = store.shops[mobile];
+    res.json({
+      ok: true,
+      validFormat,
+      registered: Boolean(existing),
+      maskedShopName: existing ? maskShopName(existing.shop.shopName) : undefined,
+    });
+  });
+
   // Auth: Request OTP (Wakit WhatsApp OTP, Fast2SMS, or Twilio + stateless HMAC OTP token)
   app.post("/api/auth/request-otp", async (req, res) => {
     try {
       const mobile = normalizeMobile(req.body?.mobile);
-    const mode = req.body?.mode === "register" ? "register" : "login";
-    const hasLocalBackup = Boolean(req.body?.hasLocalBackup);
+      const mode = req.body?.mode === "register" ? "register" : "login";
+      const hasLocalBackup = Boolean(req.body?.hasLocalBackup);
 
-    if (mobile.length !== 10) {
-      res.status(400).json({ error: "Please enter a valid 10-digit mobile number." });
-      return;
-    }
-
-    const store = ensureStore();
-    const exists = Boolean(store.shops[mobile]);
-
-    if (mode === "login" && !exists && !(IS_VERCEL && hasLocalBackup)) {
-      res.status(404).json({
-        error: "No shop found for this mobile number. Please register your shop first.",
-      });
-      return;
-    }
-
-    if (mode === "register" && exists) {
-      res.status(409).json({
-        error: "A shop is already registered with this mobile number. Please login instead.",
-      });
-      return;
-    }
-
-    const expiresAt = Date.now() + 5 * 60 * 1000;
-    const wakitKey = getWakitApiKey();
-    if (wakitKey) {
-      const wakitRes = await sendWakitOtp(mobile, wakitKey);
-      if (!wakitRes.sent || !wakitRes.otpId) {
-        res.status(502).json({
-          error: `Wakit WhatsApp OTP send nahi ho paya: ${wakitRes.error || "Unknown error"}`,
+      if (!isValidIndianMobile(mobile)) {
+        res.status(400).json({
+          error:
+            "Kripya sahi 10-digit Indian mobile number daalein (6, 7, 8 ya 9 se shuru hone wala asli number).",
         });
         return;
       }
 
+      if (mode === "register" && mobile === "9876543210") {
+        res.status(409).json({
+          error:
+            "Yeh Demo Shop ka number hai. Nayi dukan register karne ke liye apna asli 10-digit mobile number daalein.",
+          alreadyRegistered: true,
+        });
+        return;
+      }
+
+      await hydrateShopFromKv(mobile);
+      const store = ensureStore();
+      const existing = store.shops[mobile];
+      const exists = Boolean(existing);
+
+      if (mode === "register" && (exists || hasLocalBackup)) {
+        res.status(409).json({
+          error:
+            "Is mobile number se pehle se ek dukan registered hai. Ek mobile number se sirf 1 hi dukan ban sakti hai — kripya Login karein.",
+          alreadyRegistered: true,
+          maskedShopName: existing ? maskShopName(existing.shop.shopName) : undefined,
+        });
+        return;
+      }
+
+      if (mode === "login" && !exists && !hasLocalBackup) {
+        res.status(404).json({
+          error: "No shop found for this mobile number. Please register your shop first.",
+        });
+        return;
+      }
+
+      // Per-mobile OTP request rate limit (max 6 per 10 minutes)
+      const nowMs = Date.now();
+      const recentReqs = (otpRequestHistory.get(mobile) || []).filter(
+        (ts) => nowMs - ts < 10 * 60 * 1000
+      );
+      if (recentReqs.length >= 6) {
+        res.status(429).json({
+          error: "Bahut zyada OTP requests ho gayi hain. Kripya kuch der baad retry karein.",
+        });
+        return;
+      }
+      otpRequestHistory.set(mobile, [...recentReqs, nowMs]);
+
+      const expiresAt = nowMs + 5 * 60 * 1000;
+      const wakitKey = getWakitApiKey();
+      if (wakitKey) {
+        const wakitRes = await sendWakitOtp(mobile, wakitKey);
+        if (!wakitRes.sent || !wakitRes.otpId) {
+          res.status(502).json({
+            error: `Wakit WhatsApp OTP send nahi ho paya: ${wakitRes.error || "Unknown error"}`,
+          });
+          return;
+        }
+
+        store.otps[mobile] = {
+          code: "",
+          expiresAt,
+          provider: "wakit",
+          wakitOtpId: wakitRes.otpId,
+          attempts: 0,
+        };
+        saveStore(store);
+
+        const otpToken = signHmacToken({
+          mobile,
+          mode,
+          provider: "wakit",
+          wakitOtpId: wakitRes.otpId,
+          exp: expiresAt,
+        });
+
+        res.cookie("otp_challenge", otpToken, {
+          httpOnly: true,
+          secure: process.env.NODE_ENV === "production" || IS_VERCEL,
+          sameSite: "lax",
+          maxAge: 5 * 60 * 1000,
+        });
+
+        res.json({
+          ok: true,
+          mobile,
+          realSmsSent: true,
+          channel: "whatsapp",
+          provider: "wakit",
+          expiresInSeconds: 300,
+          otpToken,
+        });
+        return;
+      }
+
+      const otp = String(Math.floor(100000 + Math.random() * 900000));
       store.otps[mobile] = {
-        code: "",
+        code: otp,
         expiresAt,
-        provider: "wakit",
-        wakitOtpId: wakitRes.otpId,
+        attempts: 0,
       };
       saveStore(store);
 
+      const smsResult = await sendRealTimeSmsOtp(mobile, otp);
+      if (!smsResult.configured) {
+        delete store.otps[mobile];
+        saveStore(store);
+        res.status(503).json({
+          error:
+            "OTP active karne ke liye Settings / Environment Variables mein WAKIT_API_KEY (WhatsApp OTP) ya FAST2SMS_API_KEY add karein.",
+        });
+        return;
+      }
+
+      if (!smsResult.sent) {
+        delete store.otps[mobile];
+        saveStore(store);
+        res.status(502).json({
+          error: `SMS OTP send nahi ho paya (${smsResult.provider}): ${smsResult.error}`,
+        });
+        return;
+      }
+
+      const otpDigest = crypto
+        .createHash("sha256")
+        .update(`${mobile}:${mode}:${otp}`)
+        .digest("hex");
       const otpToken = signHmacToken({
         mobile,
         mode,
-        provider: "wakit",
-        wakitOtpId: wakitRes.otpId,
+        provider: smsResult.provider || "sms",
+        digest: otpDigest,
         exp: expiresAt,
       });
 
@@ -929,64 +1478,6 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
         sameSite: "lax",
         maxAge: 5 * 60 * 1000,
       });
-
-      res.json({
-        ok: true,
-        mobile,
-        realSmsSent: true,
-        channel: "whatsapp",
-        provider: "wakit",
-        expiresInSeconds: 300,
-        otpToken,
-      });
-      return;
-    }
-
-    const otp = String(Math.floor(100000 + Math.random() * 900000));
-    store.otps[mobile] = {
-      code: otp,
-      expiresAt,
-    };
-    saveStore(store);
-
-    const smsResult = await sendRealTimeSmsOtp(mobile, otp);
-    if (!smsResult.configured) {
-      delete store.otps[mobile];
-      saveStore(store);
-      res.status(503).json({
-        error:
-          "OTP active karne ke liye Settings / Environment Variables mein WAKIT_API_KEY (WhatsApp OTP) ya FAST2SMS_API_KEY add karein.",
-      });
-      return;
-    }
-
-    if (!smsResult.sent) {
-      delete store.otps[mobile];
-      saveStore(store);
-      res.status(502).json({
-        error: `SMS OTP send nahi ho paya (${smsResult.provider}): ${smsResult.error}`,
-      });
-      return;
-    }
-
-    const otpDigest = crypto
-      .createHash("sha256")
-      .update(`${mobile}:${mode}:${otp}`)
-      .digest("hex");
-    const otpToken = signHmacToken({
-      mobile,
-      mode,
-      provider: smsResult.provider || "sms",
-      digest: otpDigest,
-      exp: expiresAt,
-    });
-
-    res.cookie("otp_challenge", otpToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production" || IS_VERCEL,
-      sameSite: "lax",
-      maxAge: 5 * 60 * 1000,
-    });
 
       res.json({
         ok: true,
@@ -1007,144 +1498,184 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     }
   });
 
-  // Auth: Verify OTP & Login or Register (supports Wakit WhatsApp OTP, local store, and stateless HMAC challenge)
+  // Auth: Verify OTP & Login or Register (enforces 1 Mobile = 1 Shop + restores & merges full history)
   app.post("/api/auth/verify-otp", async (req, res) => {
     try {
       const mobile = normalizeMobile(req.body?.mobile);
-    const otp = String(req.body?.otp || "").trim();
-    const mode = req.body?.mode === "register" ? "register" : "login";
+      const otp = String(req.body?.otp || "").trim();
+      const mode = req.body?.mode === "register" ? "register" : "login";
 
-    if (mobile.length !== 10 || otp.length !== 6) {
-      res.status(400).json({ error: "Please enter a valid mobile number and 6-digit OTP." });
-      return;
-    }
-
-    const store = ensureStore();
-    const recordOtp = store.otps[mobile];
-    const cookies = parseCookieHeader(req.headers.cookie);
-    const rawOtpToken =
-      (typeof req.body?.otpToken === "string" && req.body.otpToken.trim()) ||
-      cookies.otp_challenge ||
-      "";
-
-    const tokenPayload = rawOtpToken
-      ? verifyHmacToken<{
-          mobile?: string;
-          mode?: string;
-          provider?: string;
-          wakitOtpId?: string;
-          digest?: string;
-        }>(rawOtpToken)
-      : null;
-
-    const wakitOtpId =
-      (recordOtp && Date.now() <= recordOtp.expiresAt ? recordOtp.wakitOtpId : undefined) ||
-      (tokenPayload &&
-      tokenPayload.mobile === mobile &&
-      tokenPayload.mode === mode &&
-      tokenPayload.provider === "wakit"
-        ? tokenPayload.wakitOtpId
-        : undefined);
-
-    let otpVerified = false;
-    let verifyErrorMsg = "Incorrect or expired OTP. Please check and try again.";
-
-    if (wakitOtpId) {
-      const wakitKey = getWakitApiKey();
-      if (!wakitKey) {
-        res.status(503).json({ error: "WAKIT_API_KEY missing on server." });
+      if (!isValidIndianMobile(mobile) || !/^\d{6}$/.test(otp)) {
+        res.status(400).json({ error: "Please enter a valid 10-digit mobile number and 6-digit OTP." });
         return;
       }
-      const wakitCheck = await verifyWakitOtp(wakitOtpId, otp, wakitKey);
-      otpVerified = wakitCheck.verified;
-      if (!otpVerified && wakitCheck.error) {
-        verifyErrorMsg = wakitCheck.error;
+
+      await hydrateShopFromKv(mobile);
+      const store = ensureStore();
+      const recordOtp = store.otps[mobile];
+      if (recordOtp && (recordOtp.attempts || 0) >= 5) {
+        delete store.otps[mobile];
+        saveStore(store);
+        res.status(429).json({
+          error: "Bahut zyada galat OTP attempts ho gaye. Kripya naya OTP mangwayein.",
+        });
+        return;
       }
-    } else if (recordOtp && Date.now() <= recordOtp.expiresAt && recordOtp.code === otp) {
-      otpVerified = true;
-    } else if (
-      tokenPayload &&
-      tokenPayload.mobile === mobile &&
-      tokenPayload.mode === mode &&
-      tokenPayload.digest
-    ) {
-      const expectedDigest = crypto
-        .createHash("sha256")
-        .update(`${mobile}:${mode}:${otp}`)
-        .digest("hex");
-      if (safeTimingEqualHex(expectedDigest, tokenPayload.digest)) {
+
+      const cookies = parseCookieHeader(req.headers.cookie);
+      const rawOtpToken =
+        (typeof req.body?.otpToken === "string" && req.body.otpToken.trim()) ||
+        cookies.otp_challenge ||
+        "";
+
+      const tokenPayload = rawOtpToken
+        ? verifyHmacToken<{
+            mobile?: string;
+            mode?: string;
+            provider?: string;
+            wakitOtpId?: string;
+            digest?: string;
+          }>(rawOtpToken)
+        : null;
+
+      const wakitOtpId =
+        (recordOtp && Date.now() <= recordOtp.expiresAt ? recordOtp.wakitOtpId : undefined) ||
+        (tokenPayload &&
+        tokenPayload.mobile === mobile &&
+        tokenPayload.mode === mode &&
+        tokenPayload.provider === "wakit"
+          ? tokenPayload.wakitOtpId
+          : undefined);
+
+      let otpVerified = false;
+      let verifyErrorMsg = "Incorrect or expired OTP. Please check and try again.";
+
+      if (wakitOtpId) {
+        const wakitKey = getWakitApiKey();
+        if (!wakitKey) {
+          res.status(503).json({ error: "WAKIT_API_KEY missing on server." });
+          return;
+        }
+        const wakitCheck = await verifyWakitOtp(wakitOtpId, otp, wakitKey);
+        otpVerified = wakitCheck.verified;
+        if (!otpVerified && wakitCheck.error) {
+          verifyErrorMsg = wakitCheck.error;
+        }
+      } else if (recordOtp && Date.now() <= recordOtp.expiresAt && recordOtp.code === otp) {
         otpVerified = true;
+      } else if (
+        tokenPayload &&
+        tokenPayload.mobile === mobile &&
+        tokenPayload.mode === mode &&
+        tokenPayload.digest
+      ) {
+        const expectedDigest = crypto
+          .createHash("sha256")
+          .update(`${mobile}:${mode}:${otp}`)
+          .digest("hex");
+        if (safeTimingEqualHex(expectedDigest, tokenPayload.digest)) {
+          otpVerified = true;
+        }
       }
-    }
 
-    if (!otpVerified) {
-      res.status(401).json({ error: verifyErrorMsg });
-      return;
-    }
-
-    delete store.otps[mobile];
-    res.clearCookie("otp_challenge");
-
-    if (mode === "register") {
-      const shopkeeperName = String(req.body?.shopkeeperName || "").trim();
-      const shopName = String(req.body?.shopName || "").trim();
-      const shopAddress = String(req.body?.shopAddress || "").trim();
-      const rawLogo =
-        typeof req.body?.shopLogoDataUrl === "string" ? req.body.shopLogoDataUrl.trim() : "";
-      const shopLogoDataUrl =
-        rawLogo.startsWith("data:image/") && rawLogo.length <= 600_000
-          ? rawLogo
-          : undefined;
-
-      if (!shopkeeperName || !shopName || !shopAddress) {
-        res.status(400).json({ error: "All shop registration fields are required." });
+      if (!otpVerified) {
+        if (recordOtp) {
+          recordOtp.attempts = (recordOtp.attempts || 0) + 1;
+          saveStore(store);
+        }
+        res.status(401).json({ error: verifyErrorMsg });
         return;
       }
 
-      const nowIso = new Date().toISOString();
-      const newShop: ShopDataRecord = {
-        shop: {
-          id: `shop-${Date.now()}`,
-          shopkeeperName,
-          shopName,
-          shopAddress,
-          mobile,
-          ...(shopLogoDataUrl ? { shopLogoDataUrl } : {}),
-          language: "en",
-          createdAt: nowIso,
-          lastSyncedAt: nowIso,
-        },
-        customers: [],
-        transactions: [],
-        recycleBin: [],
-        templates: { ...DEFAULT_TEMPLATES },
-        whatsappSettings: {
-          senderNumber: mobile,
-          autoSendOnEntry: true,
-          webhookUrl: "",
-          deliveryChannel: "whatsapp_then_sms",
-        },
-      };
+      delete store.otps[mobile];
+      res.clearCookie("otp_challenge");
 
-      store.shops[mobile] = newShop;
-      saveStore(store);
-      res.json({ ok: true, isNewUser: true, data: newShop });
-      return;
-    }
+      if (mode === "register") {
+        // STRICT LOCK: Never overwrite or create a second shop for an already registered mobile
+        if (store.shops[mobile]) {
+          res.status(409).json({
+            error:
+              "Is mobile number se pehle se ek dukan registered hai. Ek mobile number se sirf 1 hi dukan ban sakti hai — kripya Login karein.",
+            alreadyRegistered: true,
+          });
+          return;
+        }
 
-    let existing = store.shops[mobile];
-    if (!existing && IS_VERCEL && req.body?.localBackup?.shop?.mobile === mobile) {
-      existing = req.body.localBackup as ShopDataRecord;
-    }
+        const shopkeeperName = String(req.body?.shopkeeperName || "").trim().slice(0, 80);
+        const shopName = String(req.body?.shopName || "").trim().slice(0, 100);
+        const shopAddress = String(req.body?.shopAddress || "").trim().slice(0, 180);
+        const rawLogo =
+          typeof req.body?.shopLogoDataUrl === "string" ? req.body.shopLogoDataUrl.trim() : "";
+        const shopLogoDataUrl =
+          rawLogo.startsWith("data:image/") && rawLogo.length <= 600_000
+            ? rawLogo
+            : undefined;
 
-    if (!existing) {
-      res.status(404).json({ error: "Shop account not found. Please register your shop first." });
-      return;
-    }
+        if (
+          shopkeeperName.length < 2 ||
+          shopName.length < 2 ||
+          shopAddress.length < 2 ||
+          /^\d+$/.test(shopkeeperName) ||
+          /^\d+$/.test(shopName)
+        ) {
+          res.status(400).json({
+            error: "Kripya sahi Shopkeeper Name, Shop Name, aur Shop Address daalein.",
+          });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const newShop: ShopDataRecord = {
+          shop: {
+            id: `shop-${Date.now()}`,
+            shopkeeperName,
+            shopName,
+            shopAddress,
+            mobile,
+            ...(shopLogoDataUrl ? { shopLogoDataUrl } : {}),
+            language: "en",
+            createdAt: nowIso,
+            lastSyncedAt: nowIso,
+          },
+          customers: [],
+          transactions: [],
+          recycleBin: [],
+          templates: { ...DEFAULT_TEMPLATES },
+          whatsappSettings: {
+            senderNumber: mobile,
+            autoSendOnEntry: true,
+            webhookUrl: "",
+            deliveryChannel: "whatsapp_then_sms",
+          },
+        };
+
+        store.shops[mobile] = newShop;
+        await persistStoreAsync(store, mobile);
+        res.json({ ok: true, isNewUser: true, data: newShop });
+        return;
+      }
+
+      let existing = store.shops[mobile];
+      const sanitizedBackup = sanitizeBackupRecord(
+        req.body?.localBackup,
+        mobile,
+        !existing && IS_VERCEL
+      );
+
+      if (existing && sanitizedBackup) {
+        existing = mergeShopRecordsServer(existing, sanitizedBackup, "login");
+      } else if (!existing && sanitizedBackup) {
+        existing = sanitizedBackup;
+      }
+
+      if (!existing) {
+        res.status(404).json({ error: "Shop account not found. Please register your shop first." });
+        return;
+      }
 
       const cleaned = refreshShopSubscription(purgeExpiredRecycleBin(existing));
       store.shops[mobile] = cleaned;
-      saveStore(store);
+      await persistStoreAsync(store, mobile);
       res.json({ ok: true, isNewUser: false, data: cleaned });
     } catch (err: unknown) {
       res.status(500).json({
@@ -1157,8 +1688,9 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
   });
 
   // Cloud Backup / Sync GET
-  app.get("/api/sync/:mobile", (req, res) => {
+  app.get("/api/sync/:mobile", async (req, res) => {
     const mobile = normalizeMobile(req.params.mobile);
+    await hydrateShopFromKv(mobile);
     const store = ensureStore();
     const shopData = store.shops[mobile];
     if (!shopData) {
@@ -1172,19 +1704,20 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
       cleaned.shop.totalEntriesCreated !== shopData.shop.totalEntriesCreated;
     if (changed) {
       store.shops[mobile] = cleaned;
-      saveStore(store);
+      saveStore(store, mobile);
     }
     res.json({ ok: true, data: cleaned });
   });
 
-  // Cloud Backup / Sync POST (with server-authoritative 100 free entry quota enforcement)
-  app.post("/api/sync/:mobile", (req, res) => {
+  // Cloud Backup / Sync POST (with server-authoritative quota & shop-identity preservation)
+  app.post("/api/sync/:mobile", async (req, res) => {
     const mobile = normalizeMobile(req.params.mobile);
     const payload = req.body as ShopDataRecord | undefined;
     if (!mobile || !payload || !payload.shop) {
       res.status(400).json({ error: "Invalid shop backup payload." });
       return;
     }
+    await hydrateShopFromKv(mobile);
     const store = ensureStore();
     const existing = store.shops[mobile]
       ? refreshShopSubscription(store.shops[mobile])
@@ -1231,38 +1764,74 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
     }
 
     const nowIso = new Date().toISOString();
+    const sanitizedIncoming = sanitizeBackupRecord(payload, mobile, IS_VERCEL && !existing);
+    const candidatePayload: ShopDataRecord = sanitizedIncoming || {
+      ...payload,
+      shop: {
+        ...payload.shop,
+        mobile,
+        totalEntriesCreated: nextTotalEntries,
+        subscription: serverSub,
+        lastSyncedAt: nowIso,
+      },
+    };
+
+    const mergedRecord = existing
+      ? mergeShopRecordsServer(
+          {
+            ...existing,
+            shop: {
+              ...existing.shop,
+              subscription: serverSub,
+            },
+          },
+          candidatePayload,
+          "sync"
+        )
+      : candidatePayload;
+
     const cleaned = refreshShopSubscription(
       purgeExpiredRecycleBin({
-        ...payload,
+        ...mergedRecord,
         shop: {
-          ...payload.shop,
+          ...mergedRecord.shop,
           mobile,
-          totalEntriesCreated: nextTotalEntries,
+          totalEntriesCreated: Math.max(
+            nextTotalEntries,
+            mergedRecord.shop.totalEntriesCreated ?? 0
+          ),
           subscription: serverSub,
           lastSyncedAt: nowIso,
         },
       })
     );
     store.shops[mobile] = cleaned;
-    saveStore(store);
+    await persistStoreAsync(store, mobile);
     res.json({ ok: true, lastSyncedAt: nowIso, data: cleaned });
   });
 
   // Update Shop Profile
-  app.post("/api/shop/update-profile", (req, res) => {
+  app.post("/api/shop/update-profile", async (req, res) => {
     const oldMobile = normalizeMobile(req.body?.oldMobile);
     const newMobile = normalizeMobile(req.body?.mobile || oldMobile);
-    const shopkeeperName = String(req.body?.shopkeeperName || "").trim();
-    const shopName = String(req.body?.shopName || "").trim();
-    const shopAddress = String(req.body?.shopAddress || "").trim();
+    const shopkeeperName = String(req.body?.shopkeeperName || "").trim().slice(0, 80);
+    const shopName = String(req.body?.shopName || "").trim().slice(0, 100);
+    const shopAddress = String(req.body?.shopAddress || "").trim().slice(0, 180);
 
-    if (!oldMobile || newMobile.length !== 10 || !shopkeeperName || !shopName || !shopAddress) {
+    if (
+      !oldMobile ||
+      !isValidIndianMobile(newMobile) ||
+      shopkeeperName.length < 2 ||
+      shopName.length < 2 ||
+      shopAddress.length < 2
+    ) {
       res.status(400).json({
-        error: "All shop profile fields and a valid 10-digit mobile are required.",
+        error: "All shop profile fields and a valid 10-digit Indian mobile are required.",
       });
       return;
     }
 
+    await Promise.all([hydrateShopFromKv(oldMobile), hydrateShopFromKv(newMobile)]);
     const store = ensureStore();
     const existing = store.shops[oldMobile];
     if (!existing) {
@@ -1303,9 +1872,10 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
 
     if (newMobile !== oldMobile) {
       delete store.shops[oldMobile];
+      await deleteShopFromKv(oldMobile);
     }
     store.shops[newMobile] = updatedRecord;
-    saveStore(store);
+    await persistStoreAsync(store, newMobile);
 
     res.json({ ok: true, data: updatedRecord });
   });
@@ -2175,8 +2745,9 @@ Rules:
     });
   });
 
-  app.get("/api/subscription/status/:mobile", (req, res) => {
+  app.get("/api/subscription/status/:mobile", async (req, res) => {
     const mobile = normalizeMobile(req.params.mobile);
+    await hydrateShopFromKv(mobile);
     const store = ensureStore();
     const existing = store.shops[mobile];
     if (!existing) {
@@ -2189,7 +2760,7 @@ Rules:
       refreshed.shop.totalEntriesCreated !== existing.shop.totalEntriesCreated
     ) {
       store.shops[mobile] = refreshed;
-      saveStore(store);
+      saveStore(store, mobile);
     }
 
     const totalEntriesCreated = refreshed.shop.totalEntriesCreated ?? 0;
@@ -2252,6 +2823,7 @@ Rules:
       return;
     }
 
+    await hydrateShopFromKv(mobile);
     const plan = resolveSubscriptionPlan(req.body?.planId, req.body?.amountInr);
     const store = ensureStore();
     const existing = ensureShopInStoreForBilling(store, mobile, req.body?.shopProfile);
@@ -2469,6 +3041,7 @@ Rules:
       return;
     }
 
+    await hydrateShopFromKv(mobile);
     const existing = store.shops[mobile];
     if (!existing) {
       res.status(404).json({ error: "Shop account not found." });
@@ -2485,7 +3058,7 @@ Rules:
     if (store.pendingPayments) {
       delete store.pendingPayments[orderId];
     }
-    saveStore(store);
+    await persistStoreAsync(store, mobile);
 
     res.json({ ok: true, verified: true, data: updated });
   });
@@ -2623,7 +3196,7 @@ Rules:
     res.json({ ok: true, verified: true, mobile: targetMobile, data: updated });
   });
 
-  app.post("/api/subscription/submit-utr", (req, res) => {
+  app.post("/api/subscription/submit-utr", async (req, res) => {
     const mobile = normalizeMobile(req.body?.mobile);
     const utr = String(req.body?.utr || "").trim().toUpperCase();
     const txRef = String(req.body?.txRef || "").trim();
@@ -2636,6 +3209,7 @@ Rules:
       return;
     }
 
+    await hydrateShopFromKv(mobile);
     const store = ensureStore();
     const existing = ensureShopInStoreForBilling(store, mobile, req.body?.shopProfile);
     if (!existing) {
@@ -2667,7 +3241,7 @@ Rules:
       },
     };
     store.shops[mobile] = updated;
-    saveStore(store);
+    await persistStoreAsync(store, mobile);
 
     res.json({
       ok: true,
@@ -2781,7 +3355,8 @@ Rules:
     return adminSess;
   }
 
-  app.get("/api/admin/auth-status", (req, res) => {
+  app.get("/api/admin/auth-status", async (req, res) => {
+    await hydrateGlobalMetaFromKv();
     const store = ensureStore();
     const configuredViaEnv = Boolean(process.env.OWNER_ADMIN_PASSCODE?.trim());
     const claimed = Boolean(store.ownerAdminHash);
@@ -2789,7 +3364,8 @@ Rules:
     res.json({ ok: true, configuredViaEnv, claimed, authenticated });
   });
 
-  app.post("/api/admin/claim", (req, res) => {
+  app.post("/api/admin/claim", async (req, res) => {
+    await hydrateGlobalMetaFromKv();
     const envPasscode = process.env.OWNER_ADMIN_PASSCODE?.trim() || "";
     const store = ensureStore();
     if (envPasscode || store.ownerAdminHash) {
@@ -2808,13 +3384,15 @@ Rules:
     }
 
     store.ownerAdminHash = hashAdminPasscode(passcode);
-    saveStore(store);
+    await persistStoreAsync(store);
+    await saveGlobalMetaToKv(store);
 
     const adminToken = createAdminToken();
     res.json({ ok: true, adminToken });
   });
 
-  app.post("/api/admin/login", (req, res) => {
+  app.post("/api/admin/login", async (req, res) => {
+    await hydrateGlobalMetaFromKv();
     const passcode = String(req.body?.passcode || "");
     const envPasscode = process.env.OWNER_ADMIN_PASSCODE?.trim() || "";
     const store = ensureStore();
@@ -2852,8 +3430,9 @@ Rules:
     res.json({ ok: true });
   });
 
-  app.get("/api/admin/overview", (req, res) => {
+  app.get("/api/admin/overview", async (req, res) => {
     if (!requireAdmin(req, res)) return;
+    await hydrateAllShopsFromKv();
     const store = ensureStore();
     const shops = Object.values(store.shops).map((record) => {
       const refreshed = refreshShopSubscription(record);
@@ -2903,10 +3482,29 @@ Rules:
       shops,
       messagingStatus: getWhatsAppGatewayStatus(),
       globalWhatsappWebhookUrl: store.globalWhatsappWebhookUrl || "",
+      storageStatus: getStorageStatus(),
     });
   });
 
-  app.post("/api/admin/messaging-config", (req, res) => {
+  app.post("/api/admin/delete-shop", async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const mobile = normalizeMobile(req.body?.mobile);
+    if (mobile.length !== 10 || mobile === "9876543210") {
+      res.status(400).json({ error: "Demo shop delete nahi kar sakte." });
+      return;
+    }
+    await hydrateShopFromKv(mobile);
+    const store = ensureStore();
+    if (!store.shops[mobile]) {
+      res.status(404).json({ error: "Shop not found." });
+      return;
+    }
+    delete store.shops[mobile];
+    await Promise.all([persistStoreAsync(store), deleteShopFromKv(mobile)]);
+    res.json({ ok: true });
+  });
+
+  app.post("/api/admin/messaging-config", async (req, res) => {
     if (!requireAdmin(req, res)) return;
     const rawUrl = String(req.body?.globalWhatsappWebhookUrl || "").trim();
     if (rawUrl) {
@@ -2937,7 +3535,8 @@ Rules:
 
     const store = ensureStore();
     store.globalWhatsappWebhookUrl = rawUrl || undefined;
-    saveStore(store);
+    await persistStoreAsync(store);
+    await saveGlobalMetaToKv(store);
 
     res.json({
       ok: true,
@@ -2970,13 +3569,14 @@ Rules:
     });
   });
 
-  app.post("/api/admin/verify-shop-plan", (req, res) => {
+  app.post("/api/admin/verify-shop-plan", async (req, res) => {
     if (!requireAdmin(req, res)) return;
     const mobile = normalizeMobile(req.body?.mobile);
     if (mobile.length !== 10) {
       res.status(400).json({ error: "Valid 10-digit shop mobile number is required." });
       return;
     }
+    await hydrateShopFromKv(mobile);
     const store = ensureStore();
     const existing = store.shops[mobile];
     if (!existing) {
@@ -2996,7 +3596,7 @@ Rules:
       verifiedBy: "owner",
     });
     store.shops[mobile] = updated;
-    saveStore(store);
+    await persistStoreAsync(store, mobile);
 
     res.json({ ok: true, data: updated.shop });
   });

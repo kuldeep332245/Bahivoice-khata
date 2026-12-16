@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Copy,
   Crown,
+  Database,
   Download,
   ExternalLink,
   FolderGit2,
@@ -20,6 +21,7 @@ import {
   Send,
   ShieldCheck,
   Store,
+  Trash2,
   UploadCloud,
   Users,
 } from "lucide-react";
@@ -154,6 +156,16 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
   // Owner Global WhatsApp & Text SMS Gateway state
   const [messagingStatus, setMessagingStatus] = useState<AdminMessagingStatus | null>(null);
+  const [storageStatus, setStorageStatus] = useState<{
+    mode: "cloud_kv" | "local_disk" | "vercel_ephemeral";
+    persistent: boolean;
+    label: string;
+  } | null>(null);
+  const [confirmDeleteShop, setConfirmDeleteShop] = useState<{
+    mobile: string;
+    shopName: string;
+  } | null>(null);
+  const [deletingShopMobile, setDeletingShopMobile] = useState<string | null>(null);
   const [globalWebhookInput, setGlobalWebhookInput] = useState("");
   const [savingGlobalWebhook, setSavingGlobalWebhook] = useState(false);
   const [testMobileInput, setTestMobileInput] = useState("");
@@ -266,11 +278,19 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
           shops: AdminShopRow[];
           messagingStatus?: AdminMessagingStatus;
           globalWhatsappWebhookUrl?: string;
+          storageStatus?: {
+            mode: "cloud_kv" | "local_disk" | "vercel_ephemeral";
+            persistent: boolean;
+            label: string;
+          };
         };
         setStats(ov.stats);
         setShops(ov.shops || []);
         if (ov.messagingStatus) {
           setMessagingStatus(ov.messagingStatus);
+        }
+        if (ov.storageStatus) {
+          setStorageStatus(ov.storageStatus);
         }
         if (typeof ov.globalWhatsappWebhookUrl === "string") {
           setGlobalWebhookInput(ov.globalWhatsappWebhookUrl);
@@ -572,6 +592,30 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
       setAdminNotice("Plan activate karte waqt network error aaya.");
     } finally {
       setActivatingMobile(null);
+    }
+  }
+
+  async function handleDeleteFakeShop(mobile: string, shopName: string) {
+    setAdminNotice(null);
+    setDeletingShopMobile(mobile);
+    try {
+      const res = await fetch("/api/admin/delete-shop", {
+        method: "POST",
+        headers: adminHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ mobile }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setAdminNotice(data.error || "Dukan remove nahi ho payi.");
+        return;
+      }
+      setConfirmDeleteShop(null);
+      setAdminNotice(`${shopName} (+91 ${mobile}) ko list se hata diya gaya.`);
+      await loadAdminDashboard();
+    } catch {
+      setAdminNotice("Network error — dukan delete nahi ho payi.");
+    } finally {
+      setDeletingShopMobile(null);
     }
   }
 
@@ -983,6 +1027,28 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
               <p className="text-2xl font-bold font-mono text-slate-900 mt-1">
                 {stats.totalEntries}
               </p>
+            </div>
+          </div>
+        )}
+
+        {storageStatus && (
+          <div
+            className={`rounded-2xl px-4 py-3 border text-xs flex items-start gap-2.5 shadow-sm ${
+              storageStatus.persistent
+                ? "bg-emerald-50/90 border-emerald-300 text-emerald-900"
+                : "bg-amber-50 border-amber-300 text-amber-950"
+            }`}
+          >
+            <Database className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <p className="font-bold">{storageStatus.label}</p>
+              {!storageStatus.persistent && (
+                <p className="text-[11px] mt-0.5 leading-relaxed">
+                  Vercel par har phone/device ke beech data hamesha save rakhne ke liye Vercel Project → Storage → Upstash Redis (KV) connect karein aur{" "}
+                  <code className="font-mono font-bold">UPSTASH_REDIS_REST_URL</code> +{" "}
+                  <code className="font-mono font-bold">UPSTASH_REDIS_REST_TOKEN</code> env vars add karein.
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -1628,7 +1694,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 flex-wrap shrink-0">
                         <select
                           value={chosenPlanId}
                           onChange={(e) =>
@@ -1665,6 +1731,38 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                           )}
                           <span>{isActive ? "Extend" : "Activate"}</span>
                         </motion.button>
+                        {s.mobile !== "9876543210" &&
+                          (confirmDeleteShop?.mobile === s.mobile ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deletingShopMobile === s.mobile}
+                                onClick={() => handleDeleteFakeShop(s.mobile, s.shopName)}
+                                className="h-10 px-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                              >
+                                {deletingShopMobile === s.mobile ? "Deleting..." : "Confirm"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteShop(null)}
+                                className="h-10 px-2.5 rounded-xl border border-[#DCE2D9] bg-white text-[#4A554E] text-[11px] font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              title="Remove fake/test shop"
+                              aria-label={`Delete ${s.shopName}`}
+                              onClick={() =>
+                                setConfirmDeleteShop({ mobile: s.mobile, shopName: s.shopName })
+                              }
+                              className="h-10 w-10 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 flex items-center justify-center cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          ))}
                       </div>
                     </div>
                   );

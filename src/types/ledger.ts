@@ -106,6 +106,7 @@ export interface ShopLedgerState {
   templates: WhatsAppTemplates;
   whatsappSettings: WhatsAppSettings;
   tenKAlertedCustomerIds?: string[];
+  purgedTxIds?: string[];
 }
 
 export interface VoiceParseResult {

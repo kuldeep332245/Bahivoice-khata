@@ -447,16 +447,33 @@ export default function App() {
   }
 
   function handleAuthenticated(data: ShopLedgerState, isNewUser: boolean) {
-    setActiveMobile(data.shop.mobile);
-    saveLocalLedger(data, false);
+    const mobile = data.shop.mobile;
+    setActiveMobile(mobile);
+
+    const localSync = loadLocalLedger(mobile);
+    const initialMerged = localSync ? mergeLedgerStates(localSync, data) : data;
+
+    saveLocalLedger(initialMerged, false);
     setPendingSync(false);
-    setLedger(data);
-    setOutbox(loadWhatsAppOutbox(data.shop.mobile));
+    setLedger(initialMerged);
+    setOutbox(loadWhatsAppOutbox(mobile));
     setUnlocked(true);
     setSessionUnlocked(true);
-    if (isNewUser) {
+    if (isNewUser && !localSync) {
       setShowOnboardingLang(true);
     }
+
+    // Also inspect IndexedDB backup in case localStorage exceeded quota earlier, and sync back if local had extra entries
+    void loadLocalLedgerAsync(mobile).then((idbRecord) => {
+      if (!idbRecord) return;
+      const fullMerged = mergeLedgerStates(idbRecord, initialMerged);
+      const localHadExtra =
+        fullMerged.transactions.length > data.transactions.length ||
+        fullMerged.customers.length > data.customers.length;
+      if (localHadExtra) {
+        commitLedgerChange(fullMerged);
+      }
+    });
   }
 
   function handleSignOut() {
@@ -1057,9 +1074,14 @@ export default function App() {
 
   function handlePermanentDelete(itemId: string) {
     if (!ledger) return;
+    const found = ledger.recycleBin.find((b) => b.id === itemId);
+    const nextPurged = found
+      ? [...(ledger.purgedTxIds || []), found.transaction.id].slice(-300)
+      : ledger.purgedTxIds;
     const next: ShopLedgerState = {
       ...ledger,
       recycleBin: ledger.recycleBin.filter((b) => b.id !== itemId),
+      ...(nextPurged ? { purgedTxIds: nextPurged } : {}),
     };
     commitLedgerChange(next);
   }

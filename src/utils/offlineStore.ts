@@ -206,11 +206,19 @@ export function mergeLedgerStates(
   local: ShopLedgerState,
   cloud: ShopLedgerState
 ): ShopLedgerState {
+  const purgedSet = new Set<string>([
+    ...(cloud.purgedTxIds || []),
+    ...(local.purgedTxIds || []),
+  ]);
+
   const txMap = new Map<string, ShopLedgerState["transactions"][number]>();
   for (const tx of cloud.transactions || []) {
-    txMap.set(tx.id, tx);
+    if (!purgedSet.has(tx.id)) {
+      txMap.set(tx.id, tx);
+    }
   }
   for (const tx of local.transactions || []) {
+    if (purgedSet.has(tx.id)) continue;
     const existing = txMap.get(tx.id);
     if (!existing) {
       txMap.set(tx.id, tx);
@@ -225,7 +233,9 @@ export function mergeLedgerStates(
 
   const binMap = new Map<string, ShopLedgerState["recycleBin"][number]>();
   for (const item of [...(cloud.recycleBin || []), ...(local.recycleBin || [])]) {
-    binMap.set(item.id, item);
+    if (!purgedSet.has(item.transaction.id)) {
+      binMap.set(item.id, item);
+    }
   }
   const deletedTxIds = new Set(Array.from(binMap.values()).map((b) => b.transaction.id));
   const mergedTxs = Array.from(txMap.values())
@@ -248,16 +258,28 @@ export function mergeLedgerStates(
     mergedTxs.length + binMap.size
   );
 
+  // Preserve the original shop id & createdAt (earliest createdAt wins when valid)
+  const cloudCreatedMs = cloud.shop.createdAt ? new Date(cloud.shop.createdAt).getTime() : NaN;
+  const localCreatedMs = local.shop.createdAt ? new Date(local.shop.createdAt).getTime() : NaN;
+  const useLocalIdentity =
+    Number.isFinite(localCreatedMs) &&
+    (!Number.isFinite(cloudCreatedMs) || localCreatedMs < cloudCreatedMs);
+
   return purgeExpiredBinLocally({
     ...cloud,
     shop: {
       ...cloud.shop,
+      id: useLocalIdentity ? local.shop.id || cloud.shop.id : cloud.shop.id || local.shop.id,
+      createdAt: useLocalIdentity
+        ? local.shop.createdAt
+        : cloud.shop.createdAt || local.shop.createdAt,
       totalEntriesCreated: mergedTotalEntries,
       subscription: cloud.shop.subscription || local.shop.subscription,
     },
     customers: Array.from(custMap.values()),
     transactions: mergedTxs,
     recycleBin: Array.from(binMap.values()),
+    purgedTxIds: Array.from(purgedSet).slice(-300),
   });
 }
 
