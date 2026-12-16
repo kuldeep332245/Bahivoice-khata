@@ -202,14 +202,78 @@ export async function syncLedgerToCloud(
   }
 }
 
+export function mergeLedgerStates(
+  local: ShopLedgerState,
+  cloud: ShopLedgerState
+): ShopLedgerState {
+  const txMap = new Map<string, ShopLedgerState["transactions"][number]>();
+  for (const tx of cloud.transactions || []) {
+    txMap.set(tx.id, tx);
+  }
+  for (const tx of local.transactions || []) {
+    const existing = txMap.get(tx.id);
+    if (!existing) {
+      txMap.set(tx.id, tx);
+    } else if (
+      tx.updatedAt &&
+      (!existing.updatedAt ||
+        new Date(tx.updatedAt).getTime() > new Date(existing.updatedAt).getTime())
+    ) {
+      txMap.set(tx.id, tx);
+    }
+  }
+
+  const binMap = new Map<string, ShopLedgerState["recycleBin"][number]>();
+  for (const item of [...(cloud.recycleBin || []), ...(local.recycleBin || [])]) {
+    binMap.set(item.id, item);
+  }
+  const deletedTxIds = new Set(Array.from(binMap.values()).map((b) => b.transaction.id));
+  const mergedTxs = Array.from(txMap.values())
+    .filter((tx) => !deletedTxIds.has(tx.id))
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const custMap = new Map<string, ShopLedgerState["customers"][number]>();
+  for (const c of cloud.customers || []) {
+    custMap.set(c.id, c);
+  }
+  for (const c of local.customers || []) {
+    if (!custMap.has(c.id) || hasPendingSync(local.shop.mobile)) {
+      custMap.set(c.id, c);
+    }
+  }
+
+  const mergedTotalEntries = Math.max(
+    cloud.shop.totalEntriesCreated ?? 0,
+    local.shop.totalEntriesCreated ?? 0,
+    mergedTxs.length + binMap.size
+  );
+
+  return purgeExpiredBinLocally({
+    ...cloud,
+    shop: {
+      ...cloud.shop,
+      totalEntriesCreated: mergedTotalEntries,
+      subscription: cloud.shop.subscription || local.shop.subscription,
+    },
+    customers: Array.from(custMap.values()),
+    transactions: mergedTxs,
+    recycleBin: Array.from(binMap.values()),
+  });
+}
+
 export async function fetchCloudLedger(mobile: string): Promise<ShopLedgerState | null> {
   try {
     const res = await fetch(`/api/sync/${encodeURIComponent(mobile)}`);
     if (!res.ok) return null;
     const json = (await res.json()) as { ok: boolean; data: ShopLedgerState };
     if (json.ok && json.data) {
-      saveLocalLedger(json.data, false);
-      return json.data;
+      if (hasPendingSync(mobile)) {
+        return json.data;
+      }
+      const local = loadLocalLedger(mobile);
+      const merged = local ? mergeLedgerStates(local, json.data) : json.data;
+      saveLocalLedger(merged, false);
+      return merged;
     }
     return null;
   } catch {

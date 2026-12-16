@@ -364,7 +364,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
   const [draftSettings, setDraftSettings] = useState<WhatsAppSettings>({
     ...settings,
     senderNumber: settings.senderNumber || shop.mobile,
-    deliveryChannel: settings.deliveryChannel || "sms_only",
+    deliveryChannel: settings.deliveryChannel || "whatsapp_then_sms",
   });
 
   // Manual reminder composer state
@@ -564,7 +564,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
                   Auto Delivery Channel
                 </label>
                 <select
-                  value={draftSettings.deliveryChannel || "sms_only"}
+                  value={draftSettings.deliveryChannel || "whatsapp_then_sms"}
                   onChange={(e) =>
                     setDraftSettings((prev) => ({
                       ...prev,
@@ -573,11 +573,11 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
                   }
                   className="w-full h-11 px-3 rounded-xl border border-[#DCE2D9] bg-white text-xs font-semibold text-[#1E2E27]"
                 >
-                  <option value="sms_only">
-                    Auto Text SMS (Default — Har entry par Text SMS)
-                  </option>
                   <option value="whatsapp_then_sms">
                     Auto: WhatsApp pehle, warna Text SMS
+                  </option>
+                  <option value="sms_only">
+                    Sirf Text SMS (sabhi phone ke liye)
                   </option>
                   <option value="whatsapp_only">
                     Sirf WhatsApp
@@ -737,7 +737,7 @@ export const WhatsAppSettingsModal: React.FC<WhatsAppSettingsModalProps> = ({
                         webhookUrl: draftSettings.webhookUrl,
                         senderNumber: draftSettings.senderNumber || shop.mobile,
                         shopName: shop.shopName,
-                        channelMode: draftSettings.deliveryChannel || "sms_only",
+                        channelMode: draftSettings.deliveryChannel || "whatsapp_then_sms",
                       }),
                     });
                     const json = await res.json();

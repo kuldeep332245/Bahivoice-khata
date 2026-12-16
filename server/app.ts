@@ -331,7 +331,7 @@ function createSeedShop(): ShopDataRecord {
       senderNumber: "9876543210",
       autoSendOnEntry: true,
       webhookUrl: "",
-      deliveryChannel: "sms_only",
+      deliveryChannel: "whatsapp_then_sms",
     },
   };
 }
@@ -1122,7 +1122,7 @@ export function createApiApp(options?: { projectRoot?: string }): express.Expres
           senderNumber: mobile,
           autoSendOnEntry: true,
           webhookUrl: "",
-          deliveryChannel: "sms_only",
+          deliveryChannel: "whatsapp_then_sms",
         },
       };
 
@@ -1860,6 +1860,7 @@ Rules:
             route: "q",
             message: compactSms.slice(0, 450),
             language: hasUnicode ? "unicode" : "english",
+            flash: 0,
             numbers: cleanMobile,
           }),
           signal: AbortSignal.timeout(8000),
@@ -1897,11 +1898,9 @@ Rules:
   }) {
     const { cleanMobile, cleanMessage, webhookUrl, cleanSender = "", shopName = "" } = params;
     const effectiveMode =
-      params.channelMode === "whatsapp_then_sms" ||
-      params.channelMode === "whatsapp_only" ||
-      params.channelMode === "sms_only"
+      params.channelMode === "sms_only" || params.channelMode === "whatsapp_only"
         ? params.channelMode
-        : "sms_only";
+        : "whatsapp_then_sms";
     const waUrl = `https://wa.me/91${cleanMobile}?text=${encodeURIComponent(cleanMessage)}`;
     const senderFooter =
       cleanSender && !cleanMessage.includes(cleanSender)
@@ -2236,7 +2235,7 @@ Rules:
           senderNumber: mobile,
           autoSendOnEntry: true,
           webhookUrl: "",
-          deliveryChannel: "sms_only",
+          deliveryChannel: "whatsapp_then_sms",
         },
       };
       store.shops[mobile] = restored;

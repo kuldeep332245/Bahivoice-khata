@@ -56,7 +56,7 @@ interface CustomerDetailScreenProps {
     amount: number;
     narration: string;
     photoDataUrl?: string;
-    sendVia?: "sms" | "whatsapp";
+    sendVia?: "auto" | "sms" | "whatsapp";
   }) => void;
   onDeleteTransaction: (tx: Transaction) => void;
   onEditCustomer?: (customer: Customer) => void;
@@ -155,15 +155,6 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
     }
   }
 
-  const reminderMessage = buildWhatsAppMessage({
-    template: templates.reminder,
-    shopName: shop.shopName,
-    customer,
-    amount: Math.max(0, netBalance),
-    oldBalance: Math.max(0, netBalance),
-    newBalance: Math.max(0, netBalance),
-  });
-
   const shareHistoryWaUrl = buildWhatsAppUrl(
     customer.mobile,
     buildFullHistoryText({
@@ -205,19 +196,17 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
               <Phone className="w-3.5 h-3.5" />
               <span>{t(language, "callCustomer")}</span>
             </motion.a>
-            <motion.a
+            <motion.button
+              type="button"
               whileHover={ANTICIPATION_HOVER}
               whileTap={SQUASH_TAP}
-              href={buildWhatsAppUrl(customer.mobile, reminderMessage)}
-              target="_blank"
-              rel="noopener noreferrer"
               onClick={() => handleSendReminder()}
-              className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+              className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shadow-xs cursor-pointer"
             >
               <MessageCircle className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{t(language, "sendReminder")}</span>
               <span className="sm:hidden">Remind</span>
-            </motion.a>
+            </motion.button>
           </div>
         </div>
       </header>
@@ -414,7 +403,7 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
                       </motion.button>
                     )}
 
-                    <div className="mt-2 flex items-center gap-3">
+                    <div className="mt-2.5 flex items-center gap-2">
                       <motion.button
                         type="button"
                         whileTap={SQUASH_TAP}
@@ -422,7 +411,7 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
                           setEditingTx(tx);
                           setShowManualModal(true);
                         }}
-                        className="text-xs font-semibold text-[#4A554E] hover:text-[#2C4A3E] flex items-center gap-1 min-h-[32px] cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg border border-[#DCE2D9] bg-[#F4F3EC] hover:bg-[#E8EFE9] text-xs font-semibold text-[#1E2E27] flex items-center gap-1 cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                         <span>{t(language, "edit")}</span>
@@ -431,7 +420,7 @@ export const CustomerDetailScreen: React.FC<CustomerDetailScreenProps> = ({
                         type="button"
                         whileTap={SQUASH_TAP}
                         onClick={() => onDeleteTransaction(tx)}
-                        className="text-xs font-semibold text-[#68736C] hover:text-red-600 flex items-center gap-1 min-h-[32px] cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 flex items-center gap-1 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>{t(language, "deleteEntry")}</span>

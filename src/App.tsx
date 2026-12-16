@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useDeferredValue, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -63,6 +63,9 @@ const WhatsAppSettingsModal = lazy(() =>
 const NewCustomerModal = lazy(() =>
   import("./components/NewCustomerModal").then((m) => ({ default: m.NewCustomerModal }))
 );
+const ManualEntryModal = lazy(() =>
+  import("./components/ManualEntryModal").then((m) => ({ default: m.ManualEntryModal }))
+);
 const SubscriptionModal = lazy(() =>
   import("./components/SubscriptionModal").then((m) => ({ default: m.SubscriptionModal }))
 );
@@ -106,6 +109,7 @@ import {
   loadLocalLedger,
   loadLocalLedgerAsync,
   loadWhatsAppOutbox,
+  mergeLedgerStates,
   saveLocalLedger,
   saveWhatsAppOutbox,
   setActiveMobile,
@@ -136,6 +140,7 @@ export default function App() {
     const mobile = getActiveMobile();
     return mobile ? loadLocalLedger(mobile) : null;
   });
+  const ledgerEpochRef = useRef(0);
 
   const [unlocked, setUnlocked] = useState<boolean>(() => isSessionUnlocked());
   const [showOnboardingLang, setShowOnboardingLang] = useState(false);
@@ -180,6 +185,14 @@ export default function App() {
   const [editCustMobile, setEditCustMobile] = useState("");
   const [editCustError, setEditCustError] = useState<string | null>(null);
   const [deletingCustomer, setDeletingCustomer] = useState<Customer | null>(null);
+  const [editingEntry, setEditingEntry] = useState<{
+    customer: Customer;
+    tx: Transaction;
+  } | null>(null);
+  const [deletingEntry, setDeletingEntry] = useState<{
+    customer?: Customer;
+    tx: Transaction;
+  } | null>(null);
   const [visibleFeedLimit, setVisibleFeedLimit] = useState(80);
   const [visibleCustomersLimit, setVisibleCustomersLimit] = useState(80);
   const deferredSearch = useDeferredValue(searchQuery);
@@ -288,10 +301,17 @@ export default function App() {
     if (!ledger || !isOnline) return;
     const mobile = ledger.shop.mobile;
 
+    const syncEpoch = ledgerEpochRef.current;
+
     if (hasPendingSync(mobile)) {
       syncLedgerToCloud(ledger).then((res) => {
+        if (ledgerEpochRef.current !== syncEpoch) return;
         if (res.synced && res.data) {
-          setLedger(res.data);
+          setLedger((prev) => {
+            const merged = prev ? mergeLedgerStates(prev, res.data!) : res.data!;
+            saveLocalLedger(merged, false);
+            return merged;
+          });
           setPendingSync(false);
         } else if (res.subscriptionRequired) {
           setShowSubscriptionModal(true);
@@ -299,9 +319,14 @@ export default function App() {
       });
     } else {
       fetchCloudLedger(mobile).then((cloudData) => {
-        if (cloudData) {
-          setLedger(cloudData);
+        if (!cloudData || ledgerEpochRef.current !== syncEpoch || hasPendingSync(mobile)) {
+          return;
         }
+        setLedger((prev) => {
+          const merged = prev ? mergeLedgerStates(prev, cloudData) : cloudData;
+          saveLocalLedger(merged, false);
+          return merged;
+        });
       });
     }
 
@@ -327,7 +352,9 @@ export default function App() {
               mobile: item.mobile,
               message: item.message,
               webhookUrl: ledger.whatsappSettings.webhookUrl,
-              senderNumber: ledger.whatsappSettings.senderNumber,
+              senderNumber: ledger.whatsappSettings.senderNumber || ledger.shop.mobile,
+              shopName: ledger.shop.shopName,
+              channelMode: ledger.whatsappSettings.deliveryChannel || "whatsapp_then_sms",
             }),
           })
             .then((r) => (r.ok ? r.json() : null))
@@ -360,10 +387,26 @@ export default function App() {
         .then((r) => (r.ok ? r.json() : null))
         .then((json) => {
           if (json?.ok && json.data) {
-            saveLocalLedger(json.data, false);
-            setLedger(json.data);
+            const serverData = json.data as ShopLedgerState;
+            setLedger((prev) => {
+              const updated = prev
+                ? {
+                    ...prev,
+                    shop: {
+                      ...prev.shop,
+                      subscription: serverData.shop.subscription,
+                      totalEntriesCreated: Math.max(
+                        prev.shop.totalEntriesCreated ?? 0,
+                        serverData.shop.totalEntriesCreated ?? 0
+                      ),
+                    },
+                  }
+                : serverData;
+              saveLocalLedger(updated, hasPendingSync(mobile));
+              return updated;
+            });
             if (json.subscriptionActive) {
-              const sub = json.data.shop.subscription;
+              const sub = serverData.shop.subscription;
               setReceiptBanner({
                 title: `${sub?.planName || "Unlimited Plan"} Activated!`,
                 subtitle: `Payment confirm ho gaya${sub?.receiptNo ? ` · Receipt: ${sub.receiptNo}` : ""}. Ab unlimited entries add karein!`,
@@ -383,14 +426,18 @@ export default function App() {
   }, [ledger, isOnline]);
 
   function commitLedgerChange(next: ShopLedgerState) {
+    const myEpoch = ++ledgerEpochRef.current;
     setLedger(next);
     saveLocalLedger(next, true);
     setPendingSync(true);
 
     if (isOnline) {
       syncLedgerToCloud(next).then((res) => {
+        if (ledgerEpochRef.current !== myEpoch) return;
         if (res.synced && res.data) {
-          setLedger(res.data);
+          const merged = mergeLedgerStates(next, res.data);
+          saveLocalLedger(merged, false);
+          setLedger(merged);
           setPendingSync(false);
         } else if (res.subscriptionRequired) {
           setShowSubscriptionModal(true);
@@ -525,7 +572,7 @@ export default function App() {
         : message;
     const smsUrl = buildSmsUrl(customer.mobile, smsTextWithShop);
     const channelMode =
-      preferredChannel || shopState.whatsappSettings.deliveryChannel || "sms_only";
+      preferredChannel || shopState.whatsappSettings.deliveryChannel || "whatsapp_then_sms";
 
     const outboxItem: PendingWhatsAppMessage = {
       id: `wa-${Date.now()}`,
@@ -547,7 +594,7 @@ export default function App() {
       saveWhatsAppOutbox(shopState.shop.mobile, nextOutbox);
       setReceiptBanner({
         title: `Entry Save (Offline) · ${customer.name}`,
-        subtitle: `Bhejne ke liye Text SMS ya WhatsApp chunein:`,
+        subtitle: `Online aate hi receipt bheji jayegi. Chahein to abhi bhejein:`,
         mobile: customer.mobile,
         message,
         waUrl,
@@ -558,6 +605,7 @@ export default function App() {
 
     let autoSent = false;
     let sentChannel: "whatsapp" | "sms" | undefined;
+    let gatewayWarning: string | undefined;
     try {
       const res = await fetch("/api/whatsapp/send", {
         method: "POST",
@@ -576,27 +624,35 @@ export default function App() {
         autoSent = true;
         sentChannel = json.channel === "sms" ? "sms" : "whatsapp";
         outboxItem.status = "SENT";
+      } else if (typeof json.warning === "string" && json.warning.trim()) {
+        gatewayWarning = json.warning.trim();
       }
     } catch {
       // keep queued in Outbox cleanly
     }
 
-    setReceiptBanner({
-      title: autoSent
-        ? sentChannel === "sms"
-          ? `✓ Text SMS Auto-Sent · ${customer.name}`
-          : `✓ WhatsApp Sent · ${customer.name}`
-        : `✓ Entry Save · ${customer.name}`,
-      subtitle: autoSent
-        ? `+91 ${customer.mobile} par ${
-            sentChannel === "sms" ? "Text SMS apne-aap chala gaya." : "WhatsApp chala gaya."
-          } Chaho to dusra chunein:`
-        : `+91 ${customer.mobile} par Text SMS ya WhatsApp bhejne ke liye tap karein:`,
-      mobile: customer.mobile,
-      message,
-      waUrl,
-      smsUrl,
-    });
+    setReceiptBanner(
+      autoSent
+        ? {
+            title:
+              sentChannel === "sms"
+                ? `✓ Text SMS Auto-Sent · ${customer.name}`
+                : `✓ WhatsApp Auto-Sent · ${customer.name}`,
+            subtitle: `+91 ${customer.mobile} par ${
+              sentChannel === "sms" ? "Text SMS" : "WhatsApp"
+            } apne-aap chala gaya.`,
+          }
+        : {
+            title: `✓ Entry Save · ${customer.name}`,
+            subtitle: gatewayWarning
+              ? `Auto-send nahi hua (${gatewayWarning}). Manual bhejne ke liye tap karein:`
+              : `Auto WhatsApp/SMS gateway abhi inactive hai — manual bhejne ke liye tap karein:`,
+            mobile: customer.mobile,
+            message,
+            waUrl,
+            smsUrl,
+          }
+    );
 
     const nextOutbox = [outboxItem, ...outbox];
     setOutbox(nextOutbox);
@@ -836,6 +892,9 @@ export default function App() {
 
     commitLedgerChange(nextState);
     setShowVoiceModal(false);
+    if (dateFilter !== "today" && dateFilter !== "all") {
+      setDateFilter("today");
+    }
 
     if (alertCheck.triggered) {
       setTenKAlert({ customer, balance: newBalance });
@@ -861,7 +920,7 @@ export default function App() {
       amount: number;
       narration: string;
       photoDataUrl?: string;
-      sendVia?: "sms" | "whatsapp";
+      sendVia?: "auto" | "sms" | "whatsapp";
     }
   ) {
     if (!ledger) return;
@@ -927,12 +986,22 @@ export default function App() {
       tenKAlertedCustomerIds: alertCheck.nextAlerted,
     };
     commitLedgerChange(nextState);
+    if (!payload.id && dateFilter !== "today" && dateFilter !== "all") {
+      setDateFilter("today");
+    }
 
     if (alertCheck.triggered) {
       setTenKAlert({ customer, balance: newBalance });
     }
 
-    if (!payload.id && nextState.whatsappSettings.autoSendOnEntry) {
+    if (payload.id) {
+      setReceiptBanner({
+        title: `✓ Entry Updated · ${customer.name}`,
+        subtitle: `${
+          payload.type === "UDHAAR" ? t(language, "udhaar") : t(language, "jama")
+        } ${formatINR(payload.amount)}`,
+      });
+    } else if (nextState.whatsappSettings.autoSendOnEntry) {
       triggerWhatsAppReceipt({
         shopState: nextState,
         customer,
@@ -945,7 +1014,7 @@ export default function App() {
             ? "whatsapp_only"
             : payload.sendVia === "sms"
             ? "sms_only"
-            : undefined,
+            : "whatsapp_then_sms",
       });
     }
   }
@@ -1310,6 +1379,249 @@ export default function App() {
     </Suspense>
   );
 
+  const editCustomerModalNode = (
+    <AnimatePresence>
+      {editingCustomer && (
+        <motion.div
+          variants={STAGED_BACKDROP}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="fixed inset-0 z-[70] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <motion.div
+            variants={ARC_MODAL_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="w-full max-w-md bg-[#FCFBF7] rounded-t-3xl sm:rounded-2xl border border-[#DCE2D9] p-6 shadow-2xl"
+          >
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="text-base font-bold text-[#1E2E27]">
+                  Edit Customer
+                </h2>
+                <p className="text-xs font-mono text-[#68736C]">
+                  {editingCustomer.uniqueId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingCustomer(null)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#F4F3EC] text-[#4A554E] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {editCustError && (
+              <div className="mb-3 rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
+                {editCustError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveEditedCustomer} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-[#4A554E] mb-1">
+                  {t(language, "customerName")}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editCustName}
+                  onChange={(e) => setEditCustName(e.target.value)}
+                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#4A554E] mb-1">
+                  {t(language, "fatherName")}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editCustFather}
+                  onChange={(e) => setEditCustFather(e.target.value)}
+                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#4A554E] mb-1">
+                  {t(language, "mobileNumber")}
+                </label>
+                <div className="relative flex items-center">
+                  <span className="absolute left-3.5 text-sm font-semibold text-[#68736C]">
+                    +91
+                  </span>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    value={editCustMobile.replace(/\D/g, "").slice(0, 10)}
+                    onChange={(e) => setEditCustMobile(e.target.value)}
+                    placeholder="10-digit mobile"
+                    className="w-full h-11 pl-12 pr-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm font-mono text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingCustomer(null)}
+                  className="flex-1 h-11 rounded-xl border border-[#DCE2D9] bg-[#F4F3EC] text-sm font-semibold text-[#1E2E27] cursor-pointer"
+                >
+                  {t(language, "cancel")}
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 h-11 rounded-xl bg-[#C25224] hover:bg-[#A6421B] text-white text-sm font-semibold cursor-pointer"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+
+  const deleteCustomerModalNode = (
+    <AnimatePresence>
+      {deletingCustomer && (
+        <motion.div
+          variants={STAGED_BACKDROP}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="fixed inset-0 z-[70] bg-slate-950/60 flex items-center justify-center p-4"
+        >
+          <motion.div
+            variants={ARC_MODAL_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="w-full max-w-sm bg-[#FCFBF7] rounded-2xl border border-red-200 p-5 shadow-2xl space-y-4"
+          >
+            <div>
+              <h2 className="text-base font-bold text-red-700">
+                Delete Customer?
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                Kya aap sach mein is customer ko delete karna chahte hain? Unki entries Recycle Bin mein save ho jayengi.
+              </p>
+            </div>
+            <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs space-y-1">
+              <p className="font-bold text-slate-900">
+                {deletingCustomer.name} ({deletingCustomer.uniqueId})
+              </p>
+              <p className="text-slate-600">
+                {t(language, "fatherPrefix")} {deletingCustomer.fatherName}
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeletingCustomer(null)}
+                className="flex-1 h-11 rounded-xl border border-[#DCE2D9] bg-[#F4F3EC] text-sm font-semibold text-[#1E2E27] cursor-pointer"
+              >
+                {t(language, "cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteCustomer}
+                className="flex-1 h-11 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                Yes, Delete
+              </button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+
+  const editEntryModalNode = (
+    <Suspense fallback={null}>
+      <AnimatePresence>
+        {editingEntry && (
+          <ManualEntryModal
+            language={language}
+            customer={editingEntry.customer}
+            editingTransaction={editingEntry.tx}
+            onSave={(payload) => {
+              handleSaveManualEntry(editingEntry.customer, payload);
+              setEditingEntry(null);
+            }}
+            onClose={() => setEditingEntry(null)}
+          />
+        )}
+      </AnimatePresence>
+    </Suspense>
+  );
+
+  const deleteEntryModalNode = (
+    <AnimatePresence>
+      {deletingEntry && (
+        <motion.div
+          variants={STAGED_BACKDROP}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="fixed inset-0 z-[70] bg-slate-950/60 flex items-center justify-center p-4"
+        >
+          <motion.div
+            variants={ARC_MODAL_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="w-full max-w-sm bg-[#FCFBF7] rounded-2xl border border-red-200 p-5 shadow-2xl space-y-4"
+          >
+            <div>
+              <h2 className="text-base font-bold text-red-700">
+                Delete Entry?
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                Kya aap is entry ko delete karna chahte hain? Yeh 30 din tak Recycle Bin mein surakshit rahegi.
+              </p>
+            </div>
+            <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs space-y-1">
+              <p className="font-bold text-slate-900">
+                {deletingEntry.customer?.name || "Customer"}{" "}
+                {deletingEntry.customer?.uniqueId ? `(${deletingEntry.customer.uniqueId})` : ""}
+              </p>
+              <p className="font-semibold text-red-700">
+                {deletingEntry.tx.type === "UDHAAR" ? t(language, "udhaar") : t(language, "jama")}{" "}
+                {formatINR(deletingEntry.tx.amount)}
+                {deletingEntry.tx.narration ? ` · ${deletingEntry.tx.narration}` : ""}
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeletingEntry(null)}
+                className="flex-1 h-11 rounded-xl border border-[#DCE2D9] bg-[#F4F3EC] text-sm font-semibold text-[#1E2E27] cursor-pointer"
+              >
+                {t(language, "cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetTx = deletingEntry.tx;
+                  setDeletingEntry(null);
+                  handleDeleteTransaction(targetTx);
+                }}
+                className="flex-1 h-11 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                Yes, Delete
+              </button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+
   if (selectedCustomer) {
     return (
       <MotionConfig reducedMotion="user">
@@ -1323,11 +1635,19 @@ export default function App() {
             templates={ledger.templates}
             entryQuotaReached={entryQuotaReached}
             onRequireSubscription={() => setShowSubscriptionModal(true)}
-            onBack={() => setSelectedCustomerId(null)}
+            onBack={() => {
+              setEditingCustomer(null);
+              setDeletingCustomer(null);
+              setEditingEntry(null);
+              setDeletingEntry(null);
+              setSelectedCustomerId(null);
+            }}
             onSaveManualEntry={(payload) =>
               handleSaveManualEntry(selectedCustomer, payload)
             }
-            onDeleteTransaction={handleDeleteTransaction}
+            onDeleteTransaction={(tx) =>
+              setDeletingEntry({ customer: selectedCustomer, tx })
+            }
             onEditCustomer={openEditCustomerModal}
             onToggleBlockCustomer={handleToggleBlockCustomer}
             onDeleteCustomer={(cust) => setDeletingCustomer(cust)}
@@ -1433,6 +1753,10 @@ export default function App() {
 
         {tenKAlertModal}
         {subscriptionModalNode}
+        {editCustomerModalNode}
+        {deleteCustomerModalNode}
+        {editEntryModalNode}
+        {deleteEntryModalNode}
       </MotionConfig>
     );
   }
@@ -1666,7 +1990,7 @@ export default function App() {
               </motion.button>
             </div>
 
-            {/* Date Filter & Customers Bar: Today -> Yesterday -> Calendar -> All Customers -> All Entries */}
+            {/* Date Filter & Customers Bar: Today -> Yesterday -> Calendar -> All Customers */}
             <div className="grid grid-cols-6 sm:flex sm:items-center gap-1.5 p-1.5 bg-[#173B2D] border border-[#0E281E] rounded-xl shadow-md">
               {(
                 [
@@ -1727,7 +2051,7 @@ export default function App() {
                 type="button"
                 whileTap={SQUASH_TAP}
                 onClick={() => setHomeTab("customers")}
-                className={`col-span-3 sm:flex-1 relative min-h-[38px] px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`col-span-6 sm:flex-1 relative min-h-[38px] px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
                   homeTab === "customers"
                     ? "text-[#173B2D]"
                     : "text-emerald-100/90 hover:bg-white/12 hover:text-white"
@@ -1744,29 +2068,6 @@ export default function App() {
                 <span className="relative z-10">
                   {t(language, "allCustomers")} ({ledger.customers.length.toLocaleString("en-IN")})
                 </span>
-              </motion.button>
-
-              <motion.button
-                type="button"
-                whileTap={SQUASH_TAP}
-                onClick={() => {
-                  setHomeTab("feed");
-                  setDateFilter("all");
-                }}
-                className={`col-span-3 sm:flex-1 relative min-h-[38px] px-2.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
-                  homeTab === "feed" && dateFilter === "all"
-                    ? "text-[#173B2D]"
-                    : "text-emerald-100/90 hover:bg-white/12 hover:text-white"
-                }`}
-              >
-                {homeTab === "feed" && dateFilter === "all" && (
-                  <motion.span
-                    layoutId="homeDatePill"
-                    transition={SLOW_IN_OUT_TRANSITION}
-                    className="absolute inset-0 bg-white rounded-lg shadow-sm"
-                  />
-                )}
-                <span className="relative z-10">{t(language, "allEntries")}</span>
               </motion.button>
             </div>
 
@@ -1977,14 +2278,14 @@ export default function App() {
                     <p className="text-xs text-[#68736C]">
                       {t(language, "tapMicHint")}
                     </p>
-                    {ledger.transactions.length > 0 && dateFilter !== "all" && (
+                    {ledger.customers.length > 0 && (
                       <motion.button
                         type="button"
                         whileTap={SQUASH_TAP}
-                        onClick={() => setDateFilter("all")}
+                        onClick={() => setHomeTab("customers")}
                         className="mt-2 px-4 py-2 rounded-xl bg-[#173B2D] text-white text-xs font-bold cursor-pointer shadow-sm"
                       >
-                        View {t(language, "allEntries")} ({ledger.transactions.length})
+                        {t(language, "allCustomers")} ({ledger.customers.length.toLocaleString("en-IN")})
                       </motion.button>
                     )}
                   </div>
@@ -1999,81 +2300,105 @@ export default function App() {
                           const netBalance = customerBalanceMap.get(cust.id) || 0;
 
                           return (
-                            <button
+                            <div
                               key={tx.id}
-                              type="button"
-                              onClick={() => setSelectedCustomerId(cust.id)}
-                              className="w-full px-4 sm:px-5 py-3.5 hover:bg-[#EAF1EC] active:bg-[#DDE8DF] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                              className="px-4 sm:px-5 py-3.5 hover:bg-[#EAF1EC]/75 transition-colors"
                             >
-                              <div className="flex items-center gap-3 min-w-0 flex-1">
-                                <div
-                                  className={`w-10 h-10 rounded-xl font-bold text-xs flex items-center justify-center shrink-0 border ${
-                                    tx.type === "UDHAAR"
-                                      ? "bg-red-50 border-red-200 text-red-700"
-                                      : "bg-emerald-50 border-emerald-200 text-emerald-700"
-                                  }`}
-                                >
-                                  {cust.name.slice(0, 2).toUpperCase()}
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-baseline gap-2">
-                                    <span className="text-base font-bold text-slate-900 truncate">
-                                      {cust.name}
-                                    </span>
-                                    <span className="text-xs font-mono text-slate-500 shrink-0">
-                                      {cust.uniqueId}
-                                    </span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedCustomerId(cust.id)}
+                                className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+                              >
+                                <div className="flex items-center gap-3 min-w-0 flex-1">
+                                  <div
+                                    className={`w-10 h-10 rounded-xl font-bold text-xs flex items-center justify-center shrink-0 border ${
+                                      tx.type === "UDHAAR"
+                                        ? "bg-red-50 border-red-200 text-red-700"
+                                        : "bg-emerald-50 border-emerald-200 text-emerald-700"
+                                    }`}
+                                  >
+                                    {cust.name.slice(0, 2).toUpperCase()}
                                   </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-baseline gap-2">
+                                      <span className="text-base font-bold text-slate-900 truncate">
+                                        {cust.name}
+                                      </span>
+                                      <span className="text-xs font-mono text-slate-500 shrink-0">
+                                        {cust.uniqueId}
+                                      </span>
+                                    </div>
 
-                                  <p className="text-xs text-slate-600 mt-0.5 truncate">
-                                    {t(language, "fatherPrefix")} {cust.fatherName} ·{" "}
-                                    <span
-                                      className={`font-bold ${
-                                        tx.type === "UDHAAR"
-                                          ? "text-red-600"
-                                          : "text-green-600"
-                                      }`}
-                                    >
-                                      {tx.type === "UDHAAR"
-                                        ? `${t(language, "udhaar")} ${formatINR(tx.amount)}`
-                                        : `${t(language, "jama")} ${formatINR(tx.amount)}`}
-                                    </span>
+                                    <p className="text-xs text-slate-600 mt-0.5 truncate">
+                                      {t(language, "fatherPrefix")} {cust.fatherName} ·{" "}
+                                      <span
+                                        className={`font-bold ${
+                                          tx.type === "UDHAAR"
+                                            ? "text-red-600"
+                                            : "text-green-600"
+                                        }`}
+                                      >
+                                        {tx.type === "UDHAAR"
+                                          ? `${t(language, "udhaar")} ${formatINR(tx.amount)}`
+                                          : `${t(language, "jama")} ${formatINR(tx.amount)}`}
+                                      </span>
+                                    </p>
+                                    <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                                      {formatFeedTimestamp(tx.createdAt)}
+                                      {tx.narration ? ` · ${tx.narration}` : ""}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="text-right shrink-0">
+                                  <p
+                                    className={`text-base font-bold font-mono tabular-nums ${
+                                      netBalance > 0
+                                        ? "text-red-600"
+                                        : netBalance < 0
+                                        ? "text-green-600"
+                                        : "text-slate-700"
+                                    }`}
+                                  >
+                                    {formatINR(netBalance)}
                                   </p>
-                                  <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
-                                    {formatFeedTimestamp(tx.createdAt)}
+                                  <p
+                                    className={`text-xs font-semibold ${
+                                      netBalance > 0
+                                        ? "text-red-600"
+                                        : netBalance < 0
+                                        ? "text-green-600"
+                                        : "text-emerald-600"
+                                    }`}
+                                  >
+                                    {netBalance > 0
+                                      ? t(language, "due")
+                                      : netBalance < 0
+                                      ? t(language, "advance")
+                                      : t(language, "settled")}
                                   </p>
                                 </div>
-                              </div>
+                              </button>
 
-                              <div className="text-right shrink-0">
-                                <p
-                                  className={`text-base font-bold font-mono tabular-nums ${
-                                    netBalance > 0
-                                      ? "text-red-600"
-                                      : netBalance < 0
-                                      ? "text-green-600"
-                                      : "text-slate-700"
-                                  }`}
+                              <div className="mt-2 pl-[52px] flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingEntry({ customer: cust, tx })}
+                                  className="px-2.5 py-1 rounded-lg border border-[#DCE2D9] bg-[#F4F3EC] hover:bg-[#E8EFE9] text-[11px] font-semibold text-[#1E2E27] flex items-center gap-1 cursor-pointer"
                                 >
-                                  {formatINR(netBalance)}
-                                </p>
-                                <p
-                                  className={`text-xs font-semibold ${
-                                    netBalance > 0
-                                      ? "text-red-600"
-                                      : netBalance < 0
-                                      ? "text-green-600"
-                                      : "text-emerald-600"
-                                  }`}
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>{t(language, "edit")}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeletingEntry({ customer: cust, tx })}
+                                  className="px-2.5 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-[11px] font-semibold text-red-700 flex items-center gap-1 cursor-pointer"
                                 >
-                                  {netBalance > 0
-                                    ? t(language, "due")
-                                    : netBalance < 0
-                                    ? t(language, "advance")
-                                    : t(language, "settled")}
-                                </p>
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>{t(language, "deleteEntry")}</span>
+                                </button>
                               </div>
-                            </button>
+                            </div>
                           );
                         })}
                     </div>
@@ -2429,166 +2754,10 @@ export default function App() {
 
       {tenKAlertModal}
       {subscriptionModalNode}
-
-      {/* Edit Customer Modal */}
-      <AnimatePresence>
-        {editingCustomer && (
-          <motion.div
-            variants={STAGED_BACKDROP}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className="fixed inset-0 z-[70] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          >
-            <motion.div
-              variants={ARC_MODAL_VARIANTS}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              className="w-full max-w-md bg-[#FCFBF7] rounded-t-3xl sm:rounded-2xl border border-[#DCE2D9] p-6 shadow-2xl"
-            >
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h2 className="text-base font-bold text-[#1E2E27]">
-                    Edit Customer
-                  </h2>
-                  <p className="text-xs font-mono text-[#68736C]">
-                    {editingCustomer.uniqueId}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEditingCustomer(null)}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#F4F3EC] text-[#4A554E] cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              {editCustError && (
-                <div className="mb-3 rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
-                  {editCustError}
-                </div>
-              )}
-
-              <form onSubmit={handleSaveEditedCustomer} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-[#4A554E] mb-1">
-                    {t(language, "customerName")}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editCustName}
-                    onChange={(e) => setEditCustName(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#4A554E] mb-1">
-                    {t(language, "fatherName")}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editCustFather}
-                    onChange={(e) => setEditCustFather(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#4A554E] mb-1">
-                    {t(language, "mobileNumber")}
-                  </label>
-                  <div className="relative flex items-center">
-                    <span className="absolute left-3.5 text-sm font-semibold text-[#68736C]">
-                      +91
-                    </span>
-                    <input
-                      type="tel"
-                      inputMode="numeric"
-                      maxLength={10}
-                      value={editCustMobile.replace(/\D/g, "").slice(0, 10)}
-                      onChange={(e) => setEditCustMobile(e.target.value)}
-                      placeholder="10-digit mobile"
-                      className="w-full h-11 pl-12 pr-3.5 rounded-xl border border-[#DCE2D9] bg-white text-sm font-mono text-[#1E2E27] focus:outline-none focus:ring-2 focus:ring-[#2C4A3E]"
-                    />
-                  </div>
-                </div>
-                <div className="flex items-center gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditingCustomer(null)}
-                    className="flex-1 h-11 rounded-xl border border-[#DCE2D9] bg-[#F4F3EC] text-sm font-semibold text-[#1E2E27] cursor-pointer"
-                  >
-                    {t(language, "cancel")}
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 h-11 rounded-xl bg-[#C25224] hover:bg-[#A6421B] text-white text-sm font-semibold cursor-pointer"
-                  >
-                    Save Changes
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Delete Customer Confirm Modal */}
-      <AnimatePresence>
-        {deletingCustomer && (
-          <motion.div
-            variants={STAGED_BACKDROP}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className="fixed inset-0 z-[70] bg-slate-950/60 flex items-center justify-center p-4"
-          >
-            <motion.div
-              variants={ARC_MODAL_VARIANTS}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              className="w-full max-w-sm bg-[#FCFBF7] rounded-2xl border border-red-200 p-5 shadow-2xl space-y-4"
-            >
-              <div>
-                <h2 className="text-base font-bold text-red-700">
-                  Delete Customer?
-                </h2>
-                <p className="text-xs text-slate-600 mt-1">
-                  Kya aap sach mein is customer ko delete karna chahte hain? Unki entries Recycle Bin mein save ho jayengi.
-                </p>
-              </div>
-              <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs space-y-1">
-                <p className="font-bold text-slate-900">
-                  {deletingCustomer.name} ({deletingCustomer.uniqueId})
-                </p>
-                <p className="text-slate-600">
-                  {t(language, "fatherPrefix")} {deletingCustomer.fatherName}
-                </p>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setDeletingCustomer(null)}
-                  className="flex-1 h-11 rounded-xl border border-[#DCE2D9] bg-[#F4F3EC] text-sm font-semibold text-[#1E2E27] cursor-pointer"
-                >
-                  {t(language, "cancel")}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmDeleteCustomer}
-                  className="flex-1 h-11 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold cursor-pointer"
-                >
-                  Yes, Delete
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {editCustomerModalNode}
+      {deleteCustomerModalNode}
+      {editEntryModalNode}
+      {deleteEntryModalNode}
     </div>
     </MotionConfig>
   );
